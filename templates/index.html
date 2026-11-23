@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Смета под лупой — проверка сметы</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <div class="logo">⌕</div>
+    <div>
+      <h1>Смета под лупой</h1>
+      <p>LLM переводит строку в данные. Деньги считает Python.</p>
+    </div>
+  </div>
+  <div id="aiStatus" class="pill pill-muted">Проверяем доступ к Groq…</div>
+</header>
+
+<main class="layout">
+  <section class="panel setup">
+    <h2><span class="step">1</span> Параметры объекта</h2>
+    <p class="hint">3–5 чисел вместо чертежа. Чем точнее размеры стен — тем выше уверенность отчёта.</p>
+
+    <div class="form-grid">
+      <label class="field">
+        <span>Площадь пола, м² <b>*</b></span>
+        <input id="floor_area" type="number" step="0.1" min="1" value="50" placeholder="50">
+      </label>
+      <label class="field">
+        <span>Высота потолков, м <b>*</b></span>
+        <input id="ceiling_height" type="number" step="0.1" min="1" value="2.7" placeholder="2.7">
+      </label>
+      <label class="field">
+        <span>Комнат</span>
+        <input id="rooms" type="number" step="1" min="0" value="2" placeholder="2">
+      </label>
+      <label class="field">
+        <span>Санузлов</span>
+        <input id="bathrooms" type="number" step="1" min="0" value="1" placeholder="1">
+      </label>
+    </div>
+
+    <details class="advanced">
+      <summary>Точные размеры стен (необязательно)</summary>
+      <div class="form-grid">
+        <label class="field">
+          <span>Периметр стен, м</span>
+          <input id="perimeter" type="number" step="0.1" min="0" value="28" placeholder="28">
+        </label>
+        <label class="field">
+          <span>Площадь стен по БТИ, м²</span>
+          <input id="wall_area" type="number" step="0.1" min="0" placeholder="например, 76">
+        </label>
+      </div>
+      <p class="micro">Если заполнить, геометрическая проверка станет точнее. Иначе площадь стен оценивается по площади пола.</p>
+    </details>
+
+    <h2><span class="step">2</span> Сметы</h2>
+    <div class="zones">
+      <label class="zone" id="zoneA">
+        <input type="file" id="fileA" accept=".csv,.txt,.xlsx,.png,.jpg,.jpeg,.webp" hidden>
+        <span class="zone-icon">A</span>
+        <span class="zone-text"><b>Смета А</b><small>первоначальная · нажмите или перетащите</small></span>
+        <span class="file-name" id="nameA">не загружена</span>
+      </label>
+      <label class="zone" id="zoneB">
+        <input type="file" id="fileB" accept=".csv,.txt,.xlsx,.png,.jpg,.jpeg,.webp" hidden>
+        <span class="zone-icon">Б</span>
+        <span class="zone-text"><b>Смета Б</b><small>пересчёт или другой подрядчик</small></span>
+        <span class="file-name" id="nameB">не загружена</span>
+      </label>
+    </div>
+    <p class="micro">Поддерживаются .xlsx, .csv и фото/скриншот сметы. PDF в MVP не поддерживается.</p>
+
+    <div class="actions">
+      <button id="btnDemo" class="btn btn-ghost" type="button">Демо-примеры</button>
+      <button id="btnAnalyze" class="btn btn-primary" type="button">Проверить смету →</button>
+    </div>
+    <div id="errorBox" class="error-box" hidden></div>
+  </section>
+
+  <section class="panel results" id="results">
+    <div class="empty" id="emptyState">
+      <div class="empty-icon">⌕</div>
+      <h3>Здесь появится отчёт</h3>
+      <p>Загрузите смету и нажмите «Проверить». Слева будет оригинальная строка, справа — расчёт отклонения в рублях и готовый текст для прораба.</p>
+      <ul class="promises">
+        <li><b>100 % математика</b> — арифметика, итоги, геометрия</li>
+        <li><b>Серые зоны</b> — вопросы, а не обвинения</li>
+        <li>Никакой выдуманной «рыночной цены»</li>
+      </ul>
+    </div>
+
+    <div id="report" hidden>
+      <div class="report-head">
+        <div>
+          <h2>Результат проверки</h2>
+          <p class="hint" id="reportSubtitle"></p>
+        </div>
+        <div class="confidence" id="confidence"></div>
+      </div>
+
+      <div class="summary" id="summary"></div>
+      <div id="warnings"></div>
+
+      <div class="flag-columns">
+        <div class="flag-column">
+          <h3 class="col-title red">100 % математика <span id="redCount"></span></h3>
+          <div id="redFlags" class="flag-list"></div>
+        </div>
+        <div class="flag-column">
+          <h3 class="col-title fact">Различия смет <span id="factCount"></span></h3>
+          <div id="factFlags" class="flag-list"></div>
+          <h3 class="col-title yellow">Серые зоны <span id="yellowCount"></span></h3>
+          <div id="yellowFlags" class="flag-list"></div>
+        </div>
+      </div>
+
+      <div class="split">
+        <div class="split-left">
+          <div class="tabs" id="tabs"></div>
+          <div class="table-wrap"><table id="itemsTable"><thead></thead><tbody></tbody></table></div>
+        </div>
+        <div class="split-right" id="detail">
+          <div class="detail-empty">Выберите флаг слева или строку в таблице — здесь появится расчёт и сообщение подрядчику.</div>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  Демо-прототип. Все суммы и коридоры считаются локально по формулам; модель используется только для распознавания текста сметы.
+</footer>
+
+<script src="/static/app.js"></script>
+</body>
+</html>
