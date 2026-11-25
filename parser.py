@@ -1,6 +1,7 @@
-"""Загрузка смет: таблицы (.csv/.xlsx) и фото через Vision LLM.
+"""Загрузка смет: таблицы (.csv/.xlsx) и фото через AI Vision.
 
-LLM здесь только переводит строки в структуру. Никаких выводов о деньгах.
+AI (ARK Cloud / Qwen3.6) здесь только переводит строки в структуру.
+Никаких выводов о деньгах — это делает engine.py.
 """
 import base64
 import csv
@@ -10,22 +11,20 @@ import time
 from pathlib import Path
 
 import openpyxl
-import requests
+from openai import (APIConnectionError, APIError, AuthenticationError, BadRequestError,
+                    NotFoundError, OpenAI, RateLimitError)
 
-from config import (GROQ_API_KEY, GROQ_CHAT_URL, GROQ_MODELS_URL, REQUEST_TIMEOUT,
-                    TEXT_MODELS, VISION_MODELS)
+from config import AI_API_KEY, AI_BASE_URL, REQUEST_TIMEOUT, TEXT_MODELS, VISION_MODELS
 from ontology import TAGS, guess_tag
 
-HEADERS = {"User-Agent": "Mozilla/5.0 (SmetaPodLupoy/1.0)",
-           "Accept": "application/json"}
+_client_cache = None
+_status_cache = {"time": 0.0, "value": None}
 
 NAME_KW = ["наименован", "работ", "описани", "материал", "услуг", "вид"]
 QTY_KW = ["кол", "объем", "объём", "колич"]
 UNIT_KW = ["ед", "изм", "единиц"]
 PRICE_KW = ["цена", "тариф", "стоимость за", "цена за", "расценк"]
 AMOUNT_KW = ["сумм", "стоимост", "итог"]
-
-_status_cache = {"time": 0.0, "value": None}
 
 
 class AIUnavailable(Exception):
@@ -37,6 +36,14 @@ class AIUnavailable(Exception):
 
 class NotAnEstimate(Exception):
     pass
+
+
+def get_client():
+    global _client_cache
+    if _client_cache is None:
+        _client_cache = OpenAI(api_key=AI_API_KEY, base_url=AI_BASE_URL,
+                               timeout=REQUEST_TIMEOUT, max_retries=1)
+    return _client_cache
 
 
 def to_num(value):
@@ -154,8 +161,13 @@ def _norm_unit_cell(cell):
     return s[:12] if s else ""
 
 
+def tag_label_safe(tag):
+    from ontology import tag_label
+    return tag_label(tag)
+
+
 def fallback_parse(rows, meta):
-    """Детерминированный парсер: работает даже при недоступном API."""
+    """Детерминированный парсер: работает, если API недоступен."""
     header = _find_header(rows)
     mapping = header[2] if header else {}
     items = []
@@ -188,7 +200,7 @@ def fallback_parse(rows, meta):
             if len(numeric_idx) < 2:
                 continue
             qty = to_num(cells[numeric_idx[-3]]) if len(numeric_idx) >= 3 else None
-            price = to_num(cells[numeric_idx[-2]]) if len(numeric_idx) >= 2 else None
+            price = to_num(cells[numeric_idx[-2]])
             amount = to_num(cells[numeric_idx[-1]])
             name = ""
             for c in cells[:numeric_idx[0]]:
@@ -226,103 +238,104 @@ def fallback_parse(rows, meta):
     }
 
 
-def tag_label_safe(tag):
-    from ontology import tag_label
-    return tag_label(tag)
-
-
 def check_ai_status():
-    """Проверка ключа через /models. Кэш 5 минут."""
-    if not GROQ_API_KEY:
-        return {"available": False, "reason": "no_key", "message": "Ключ Groq не задан в .env"}
+    """Проверка ключа и доступных моделей. Кэш 5 минут."""
+    if not AI_API_KEY:
+        return {"available": False, "reason": "no_key", "message": "Ключ AI не задан в .env"}
     now = time.time()
     if _status_cache["value"] and now - _status_cache["time"] < 300:
         return _status_cache["value"]
-    result = {"available": False, "reason": "", "message": ""}
+    result = {"available": False, "reason": "", "message": "", "models": []}
     try:
-        r = requests.get(GROQ_MODELS_URL, headers=HEADERS, timeout=8)
-        if r.status_code == 200:
-            result = {"available": True, "reason": "ok", "message": "AI-парсинг активен"}
-        elif r.status_code in (401, 403):
-            result = {"reason": "invalid_key", "message": "Ключ Groq отклонён (401). Включён базовый режим."}
+        models = get_client().models.list(timeout=8)
+        ids = [m.id for m in models.data]
+        usable = [m.id for m in models.data
+                  if getattr(m, "ark_type", "") in ("causal_lm", "multimodal")]
+        result["models"] = ids
+        if usable:
+            chosen = next((m for m in TEXT_MODELS if m in ids), usable[0])
+            result = {"available": True, "reason": "ok", "models": ids,
+                      "message": f"Проверка сметы включена ({chosen})"}
         else:
-            result = {"reason": f"http_{r.status_code}", "message": f"Groq недоступен (HTTP {r.status_code})."}
-    except requests.exceptions.Timeout:
-        result = {"reason": "timeout", "message": "Groq не ответил вовремя. Включён базовый режим."}
-    except requests.exceptions.RequestException as exc:
-        result = {"reason": "network", "message": f"Нет связи с Groq: {exc.__class__.__name__}"}
+            result.update(reason="no_models", message="AI доступен, но нет подходящих моделей")
+    except AuthenticationError:
+        result.update(reason="invalid_key", message="Ключ AI отклонён. Включена локальная проверка.")
+    except (APIConnectionError, APIError):
+        result.update(reason="network", message="Нет связи с AI. Включена локальная проверка.")
+    except Exception as exc:
+        result.update(reason=exc.__class__.__name__, message="AI недоступен. Включена локальная проверка.")
     _status_cache.update({"time": now, "value": result})
     return result
 
 
-def call_groq(messages, image_data=None, vision=False):
-    if not GROQ_API_KEY:
+def _prepare_messages(messages, image_data):
+    if not image_data:
+        return messages
+    b64 = base64.b64encode(image_data).decode("ascii")
+    mime = "image/jpeg"
+    if image_data[:8].startswith(b"\x89PNG"):
+        mime = "image/png"
+    elif image_data[:4] == b"RIFF":
+        mime = "image/webp"
+    prepared = []
+    for m in messages:
+        if m["role"] == "user" and isinstance(m["content"], str):
+            prepared.append({"role": "user", "content": [
+                {"type": "text", "text": m["content"]},
+                {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}},
+            ]})
+        else:
+            prepared.append(m)
+    return prepared
+
+
+def call_ai(messages, image_data=None, vision=False):
+    if not AI_API_KEY:
         raise AIUnavailable("no_key")
     models = VISION_MODELS if vision else TEXT_MODELS
-    headers = dict(HEADERS)
-    headers["Authorization"] = f"Bearer {GROQ_API_KEY}"
-    headers["Content-Type"] = "application/json"
+    prepared = _prepare_messages(messages, image_data)
     last = "model_not_found"
 
     for model in models:
-        payload = {
-            "model": model,
-            "messages": messages,
-            "temperature": 0,
-            "max_tokens": 4096,
-        }
-        if image_data:
-            b64 = base64.b64encode(image_data).decode("ascii")
-            mime = "image/jpeg"
-            if image_data[:8].startswith(b"\x89PNG"):
-                mime = "image/png"
-            elif image_data[:4] == b"RIFF":
-                mime = "image/webp"
-            payload["messages"] = []
-            for m in messages:
-                if m["role"] == "user" and isinstance(m["content"], str):
-                    payload["messages"].append({"role": "user", "content": [
-                        {"type": "text", "text": m["content"]},
-                        {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}},
-                    ]})
-                else:
-                    payload["messages"].append(m)
-        try:
-            r = requests.post(GROQ_CHAT_URL, json=payload, headers=headers, timeout=REQUEST_TIMEOUT)
-        except requests.exceptions.Timeout:
-            raise AIUnavailable("timeout")
-        except requests.exceptions.RequestException as exc:
-            raise AIUnavailable("network", exc.__class__.__name__)
-
-        if r.status_code == 200:
+        for use_format in (True, False):
+            kwargs = {"model": model, "messages": prepared, "temperature": 0, "max_tokens": 4096}
+            if use_format:
+                kwargs["response_format"] = {"type": "json_object"}
             try:
-                return r.json()["choices"][0]["message"]["content"]
-            except (KeyError, IndexError, ValueError) as exc:
-                raise AIUnavailable("bad_response", str(exc))
-        if r.status_code in (401, 403):
-            raise AIUnavailable("invalid_key")
-        if r.status_code == 429:
-            raise AIUnavailable("rate_limit")
-        if r.status_code in (400, 404) and "model" in r.text.lower():
-            last = f"{model}: {r.text[:120]}"
-            continue
-        raise AIUnavailable(f"http_{r.status_code}", r.text[:160])
+                response = get_client().chat.completions.create(**kwargs)
+                content = response.choices[0].message.content
+                if not content:
+                    raise AIUnavailable("empty_response")
+                return content
+            except BadRequestError as exc:
+                if use_format and "response_format" in str(exc).lower():
+                    continue
+                raise AIUnavailable("bad_request", str(exc)[:200])
+            except NotFoundError:
+                last = f"model_not_found: {model}"
+                break
+            except AuthenticationError:
+                raise AIUnavailable("invalid_key")
+            except RateLimitError:
+                raise AIUnavailable("rate_limit")
+            except APIError as exc:
+                raise AIUnavailable("api_error", str(exc)[:200])
     raise AIUnavailable(last)
 
 
 def _system_prompt():
     tags = ", ".join(TAGS.keys())
     return (
-        "Ты — парсер строительных смет. Твоя единственная задача: перевести исходный текст в строгий JSON. "
+        "Ты — парсер строительных смет. Твоя задача: перевести исходный текст в строгий JSON. "
         "НИКОГДА не вычисляй суммы, не делай выводов о переплате, не придумывай числа. "
         "Если значение отсутствует в исходнике — ставь null. "
         "Выбери tag только из списка: " + tags + ". "
-        "Верни ТОЛЬКО JSON-объект без пояснений вида: "
+        "Ответь ТОЛЬКО JSON-объектом, без markdown и пояснений, по схеме: "
         '{"is_estimate": true, "declared_total": 123456, "parse_confidence": 0.9, '
         '"items": [{"line": 1, "raw": "оригинальная строка", "name": "нормализованное название", '
         '"tag": "finishing.putty.walls", "qty": 48, "unit": "м2", "unit_price": 380, '
         '"amount": 18240, "coefficient": null, "note": ""}]}. '
-        'Если входящий файл не смета — верни {"is_estimate": false, "reason": "почему"}.'
+        'Если файл не смета — верни {"is_estimate": false, "reason": "почему"}.'
     )
 
 
@@ -335,7 +348,10 @@ def _extract_json(text):
     start, end = text.find("{"), text.rfind("}")
     if start < 0 or end < 0:
         raise AIUnavailable("bad_response", "нет JSON в ответе")
-    return json.loads(text[start:end + 1])
+    try:
+        return json.loads(text[start:end + 1])
+    except json.JSONDecodeError as exc:
+        raise AIUnavailable("bad_response", str(exc)[:160])
 
 
 def llm_parse(rows=None, image_data=None, vision=False):
@@ -347,7 +363,7 @@ def llm_parse(rows=None, image_data=None, vision=False):
             [{"line": r["line"], "cells": r["cells"]} for r in rows[:150]],
             ensure_ascii=False)
 
-    content = call_groq([
+    content = call_ai([
         {"role": "system", "content": _system_prompt()},
         {"role": "user", "content": user},
     ], image_data=image_data, vision=vision)
@@ -382,7 +398,7 @@ def llm_parse(rows=None, image_data=None, vision=False):
     return {
         "items": items,
         "declared_total": to_num(data.get("declared_total")),
-        "parse_confidence": min(0.98, max(0.4, float(data.get("parse_confidence") or 0.8))),
+        "parse_confidence": min(0.98, max(0.4, float(data.get("parse_confidence") or 0.85))),
         "source": "vision" if vision else "llm",
         "raw_rows": rows or [],
         "format": "image" if vision else "unknown",
@@ -390,21 +406,21 @@ def llm_parse(rows=None, image_data=None, vision=False):
 
 
 def parse_estimate(data, filename, use_ai=True):
-    """→ (structured, warnings). WARNING: при ошибке AI таблица всё равно читается."""
+    """→ (structured, warnings). При сбое AI таблица всё равно проверяется локально."""
     ext = Path(filename).suffix.lower()
     warnings = []
     if ext in (".png", ".jpg", ".jpeg", ".webp"):
-        if not use_ai or not GROQ_API_KEY:
-            raise AIUnavailable("vision_required", "Для фото нужен доступный Groq Vision")
+        if not use_ai or not AI_API_KEY:
+            raise AIUnavailable("vision_required", "Для фото нужен доступный AI Vision")
         try:
             return llm_parse(image_data=data, vision=True), warnings
         except NotAnEstimate:
             raise
         except AIUnavailable as exc:
-            raise AIUnavailable("vision_required", f"Vision-парсинг недоступен ({exc.reason}). Загрузите .xlsx или .csv")
+            raise AIUnavailable("vision_required", f"Vision недоступен ({exc.reason}). Загрузите .xlsx или .csv")
 
     rows, meta = read_table(data, filename)
-    if use_ai and GROQ_API_KEY:
+    if use_ai and AI_API_KEY:
         try:
             parsed = llm_parse(rows=rows)
             parsed["format"] = meta.get("format", "csv")
@@ -412,8 +428,8 @@ def parse_estimate(data, filename, use_ai=True):
         except NotAnEstimate:
             raise
         except AIUnavailable as exc:
-            warnings.append(f"AI-парсинг недоступен ({exc.reason}). Включена локальная проверка арифметики.")
-    elif not GROQ_API_KEY:
-        warnings.append("Ключ Groq не задан. Включена локальная проверка арифметики.")
+            warnings.append(f"AI недоступен ({exc.reason}). Включена локальная проверка арифметики.")
+    elif not AI_API_KEY:
+        warnings.append("Ключ AI не задан. Включена локальная проверка арифметики.")
 
     return fallback_parse(rows, meta), warnings

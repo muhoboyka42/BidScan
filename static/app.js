@@ -49,10 +49,12 @@ bindZone('B');
 fetch('/api/status').then(r => r.json()).then(s => {
   const pill = $('aiStatus');
   if (s.available) {
-    pill.textContent = '● Groq AI: парсинг активен';
+    pill.textContent = '● ИИ подключён';
+    pill.title = s.message || '';
     pill.className = 'pill pill-ok';
   } else {
-    pill.textContent = '● ' + (s.message || 'AI недоступен — базовый режим');
+    pill.textContent = '● Проверка без ИИ — только арифметика';
+    pill.title = s.message || '';
     pill.className = 'pill pill-muted';
   }
 }).catch(() => {});
@@ -95,6 +97,11 @@ $('btnAnalyze').addEventListener('click', async () => {
 });
 
 $('btnDemo').addEventListener('click', async () => {
+  // Для примера подставляем размеры, если пользователь ещё ничего не ввёл
+  const demo = { floor_area: '50', ceiling_height: '2.7', rooms: '2', bathrooms: '1', perimeter: '28' };
+  Object.entries(demo).forEach(([k, v]) => {
+    if (!$(k).value) $(k).value = v;
+  });
   const form = new FormData();
   Object.entries(params()).forEach(([k, v]) => form.append(k, v));
   setLoading(true);
@@ -118,21 +125,21 @@ function render(report) {
   $('report').hidden = false;
   const s = report.summary;
   $('reportSubtitle').textContent = s.has_comparison
-    ? 'Сравнены две сметы: A и Б. Различия цен и объёмов показаны отдельно от доказанных ошибок.'
-    : 'Проверена одна смета. Загрузите вторую, чтобы увидеть сравнение.';
+    ? 'Сравнили обе сметы. Ошибки в цифрах и просто отличия показаны отдельно, чтобы никого не обвинить зря.'
+    : 'Проверили одну смету. Загрузите вторую, чтобы увидеть, что изменилось.';
 
   const c = report.confidence;
   $('confidence').innerHTML = `<div class="num">${c.score}%</div><div class="lbl">уверенность отчёта</div>`;
   $('confidence').title = c.factors.join('\n');
 
   $('summary').innerHTML = `
-    <div class="card red"><div class="value">${money(s.proven_overpay)}</div><div class="label">доказанная переплата (100 % математика)</div></div>
-    <div class="card blue"><div class="value">${money(s.discussion_delta)}</div><div class="label">различия смет — к обсуждению</div></div>
-    <div class="card"><div class="value">${s.counts.red + s.counts.fact + s.counts.yellow}</div><div class="label">флагов: ${s.counts.red} красных · ${s.counts.fact} фактов · ${s.counts.yellow} вопросов</div></div>
-    ${s.hidden ? `<div class="card"><div class="value">+${s.hidden}</div><div class="label">флагов скрыто (показаны топ-12)</div></div>` : ''}`;
+    <div class="card red"><div class="value">${money(s.proven_overpay)}</div><div class="label">ошибки в цифрах — можно требовать поправить</div></div>
+    <div class="card blue"><div class="value">${money(s.discussion_delta)}</div><div class="label">отличия смет — повод задать вопрос</div></div>
+    <div class="card"><div class="value">${s.counts.red + s.counts.fact + s.counts.yellow}</div><div class="label">найдено: ${s.counts.red} ошибок · ${s.counts.fact} отличий · ${s.counts.yellow} вопросов</div></div>
+    ${s.hidden ? `<div class="card"><div class="value">+${s.hidden}</div><div class="label">ещё замечаний (показаны самые важные)</div></div>` : ''}`;
 
   $('warnings').innerHTML = [...(report.warnings || []),
-    ...(report.ai && !report.ai.available ? [report.ai.message + ' Для .xlsx/.csv арифметика проверяется локально.'] : [])
+    ...(report.ai && !report.ai.available ? ['ИИ сейчас недоступен, поэтому цифры проверены локально по формулам.'] : [])
   ].map(w => `<div class="warn">⚠ ${esc(w)}</div>`).join('');
 
   const groups = { red: [], fact: [], yellow: [] };
@@ -204,19 +211,19 @@ function selectFlag(id) {
   }
   document.querySelectorAll('.flag').forEach(n => n.classList.toggle('active', n.dataset.id === id));
   highlight();
-  const label = {red:'ДОКАЗАНО · 100 % математика', fact:'ФАКТ РАЗЛИЧИЯ · причина не установлена', yellow:'СЕРЫЙ ЗОНА · нужно уточнить'}[f.category];
+  const label = {red:'ДОКАЗАННАЯ ОШИБКА', fact:'ОТЛИЧИЕ СМЕТ — УТОЧНИТЕ ПРИЧИНУ', yellow:'ВОПРОС ПРОРАБУ'}[f.category];
   $('detail').innerHTML = `<div class="detail">
     <span class="badge ${f.category}">${label}</span>
     <h3>${esc(f.title)}</h3>
     <div class="calc">${esc(f.calc)}</div>
     ${f.raw ? `<div class="raw-line">Исходная строка: ${esc(f.raw)}</div>` : ''}
-    ${f.amount ? `<div class="conf-row">Сумма вопроса: <b>${money(f.amount)}</b>${f.category === 'red' ? ' — включено в доказанную переплату' : ' — в доказанную переплату НЕ включено'}</div>` : ''}
-    <h4>Вопрос подрядчику</h4>
+    ${f.amount ? `<div class="conf-row">Сумма: <b>${money(f.amount)}</b>${f.category === 'red' ? ' — можно требовать исправить' : ' — пока просто вопрос, не доказательство'}</div>` : ''}
+    <h4>Что спросить</h4>
     <div class="message">${esc(f.question)}</div>
-    <h4>Готовое сообщение</h4>
+    <h4>Сообщение, можно скопировать</h4>
     <div class="message" id="msgText">${esc(f.message)}</div>
     <button class="copy" id="btnCopy">Скопировать сообщение</button>
-    <div class="conf-row">Уверенность флага: ${f.confidence}%</div>
+    <div class="conf-row">Насколько мы уверены: ${f.confidence}%</div>
   </div>`;
   $('btnCopy').addEventListener('click', async () => {
     try {

@@ -101,7 +101,7 @@ def analyze_route():
         return jsonify(error=f"Похоже, это не смета: {exc}. Ранее загруженная смета осталась на месте."), 400
     except AIUnavailable as exc:
         if exc.reason == "vision_required":
-            return jsonify(error="Для фото нужен рабочий ключ Groq Vision. Пока загрузите .xlsx или .csv."), 400
+            return jsonify(error="AI Vision недоступен. Пока загрузите таблицу .xlsx или .csv."), 400
         return jsonify(error=f"Нейросеть недоступна: {exc.reason}. Для таблиц доступна локальная проверка."), 400
 
 

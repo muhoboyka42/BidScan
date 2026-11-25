@@ -19,25 +19,26 @@ def _load_env():
 
 _load_env()
 
-GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
-GROQ_MODELS_URL = os.getenv("GROQ_MODELS_URL", "https://api.groq.com/openai/v1/models")
-GROQ_CHAT_URL = os.getenv("GROQ_CHAT_URL", "https://api.groq.com/openai/v1/chat/completions")
+# OpenAI-совместимый шлюз ARK Cloud (ключ с https://shop.ark-labs.cloud/dashboard)
+AI_BASE_URL = os.getenv("AI_BASE_URL", "https://api.ark-labs.cloud/api/v1").strip()
+AI_API_KEY = os.getenv("AI_API_KEY", "").strip()
 
-# Порядок пробуется сверху вниз: если модель недоступна — берём следующую.
+# Qwen3.6 — быстрая мультимодальная модель: понимает таблицы и фото смет.
+# Остальные — запасные, если основная временно недоступна.
 TEXT_MODELS = [
     m.strip() for m in os.getenv(
-        "GROQ_TEXT_MODELS",
-        "llama-3.3-70b-versatile,llama-3.1-8b-instant,openai/gpt-oss-120b",
+        "AI_TEXT_MODELS",
+        "arklabsai/Qwen3.6-35B-A3B,arklabsai/Qwen3.8-Flash-Next,arklabsai/Qwen3.5-122B-A10B",
     ).split(",") if m.strip()
 ]
 VISION_MODELS = [
     m.strip() for m in os.getenv(
-        "GROQ_VISION_MODELS",
-        "meta-llama/llama-4-scout-17b-16e-instruct,llama-3.2-90b-vision-preview,llama-3.2-11b-vision-preview",
+        "AI_VISION_MODELS",
+        "arklabsai/Qwen3.6-35B-A3B,arklabsai/Qwen3.5-122B-A10B",
     ).split(",") if m.strip()
 ]
 
-REQUEST_TIMEOUT = float(os.getenv("GROQ_TIMEOUT", "25"))
+REQUEST_TIMEOUT = float(os.getenv("AI_TIMEOUT", "40"))
 UPLOAD_DIR = BASE_DIR / "uploads"
 SAMPLES_DIR = BASE_DIR / "samples"
 MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "10"))
