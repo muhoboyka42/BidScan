@@ -1,13 +1,40 @@
 const $ = (id) => document.getElementById(id);
-const state = { report: null, activeFlag: null, activeEst: 'A', loading: false };
+const state = { report: null, entry: null, activeFlag: null, activeEst: 'A', loading: false, entries: [] };
 
 function esc(s) {
-  return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  return String(s ?? '').replace(/[&<>"']/g, c => (
+    {'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[c]
+  ));
 }
+
 function money(n) {
   if (n === null || n === undefined) return '—';
-  return Math.round(n).toLocaleString('ru-RU').replace(/,/g, ' ') + ' ₽';
+  return Math.round(n).toLocaleString('en-US') + ' RUB';
 }
+
+function newUserId() {
+  if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+  return 'user-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+}
+
+function initUser() {
+  let id = localStorage.getItem('bidscan_user_id') || newUserId();
+  $('user_id').value = id;
+  localStorage.setItem('bidscan_user_id', id);
+}
+
+function userId() {
+  let id = $('user_id').value.trim();
+  if (!id) {
+    id = newUserId();
+    $('user_id').value = id;
+  }
+  if (id !== localStorage.getItem('bidscan_user_id')) {
+    localStorage.setItem('bidscan_user_id', id);
+  }
+  return id;
+}
+
 function params() {
   return {
     floor_area: $('floor_area').value,
@@ -19,7 +46,14 @@ function params() {
   };
 }
 
-/* ---------- загрузка файлов ---------- */
+function analysisForm() {
+  const form = new FormData();
+  form.append('user_id', userId());
+  Object.entries(params()).forEach(([k, v]) => form.append(k, v));
+  return form;
+}
+
+/* ---------- file upload ---------- */
 function bindZone(key) {
   const input = $('file' + key);
   const zone = $('zone' + key);
@@ -45,27 +79,26 @@ function bindZone(key) {
 bindZone('A');
 bindZone('B');
 
-/* ---------- статус AI ---------- */
+/* ---------- AI status ---------- */
 fetch('/api/status').then(r => r.json()).then(s => {
   const pill = $('aiStatus');
   if (s.available) {
-    pill.textContent = '● ИИ подключён';
+    pill.textContent = '● AI checker connected';
     pill.title = s.message || '';
     pill.className = 'pill pill-ok';
   } else {
-    pill.textContent = '● Проверка без ИИ — только арифметика';
+    pill.textContent = '● Local arithmetic check only';
     pill.title = s.message || '';
     pill.className = 'pill pill-muted';
   }
 }).catch(() => {});
 
-/* ---------- запуск проверки ---------- */
+/* ---------- requests ---------- */
 function setLoading(on) {
   state.loading = on;
-  $('btnAnalyze').disabled = on;
-  $('btnDemo').disabled = on;
-  $('btnAnalyze').textContent = on ? 'Считаем…' : 'Проверить смету →';
-  $('errorBox').hidden = true;
+  ['btnAnalyze', 'btnDemo', 'btnHistory'].forEach(id => { $(id).disabled = on; });
+  $('btnAnalyze').textContent = on ? 'Checking…' : 'Check estimate →';
+  if (!on) $('errorBox').hidden = true;
 }
 
 function showError(msg) {
@@ -76,39 +109,43 @@ function showError(msg) {
 async function post(url, form) {
   const r = await fetch(url, { method: 'POST', body: form });
   let data;
-  try { data = await r.json(); } catch (_) { throw new Error('Сервер вернул некорректный ответ'); }
-  if (!r.ok) throw new Error(data.error || 'Ошибка сервера');
+  try { data = await r.json(); } catch (_) { throw new Error('The server returned an invalid response.'); }
+  if (!r.ok) throw new Error(data.error || 'Server error');
   return data;
 }
 
+async function getJSON(url) {
+  const r = await fetch(url);
+  let data;
+  try { data = await r.json(); } catch (_) { throw new Error('The server returned an invalid response.'); }
+  if (!r.ok) throw new Error(data.error || 'Server error');
+  return data;
+}
+
+/* ---------- run a check ---------- */
 $('btnAnalyze').addEventListener('click', async () => {
   const fa = $('fileA').files[0];
   const fb = $('fileB').files[0];
-  if (!fa && !fb) { showError('Загрузите хотя бы одну смету.'); return; }
-  const form = new FormData();
-  Object.entries(params()).forEach(([k, v]) => form.append(k, v));
+  if (!fa && !fb) { showError('Upload at least one estimate.'); return; }
+  const form = analysisForm();
   if (fa) form.append('estimate_a', fa);
   if (fb) form.append('estimate_b', fb);
   setLoading(true);
   try {
-    render(await post('/api/analyze', form));
+    const report = await post('/api/analyze', form);
+    render(report);
   } catch (e) { showError(e.message); }
   finally { setLoading(false); }
 });
 
 $('btnDemo').addEventListener('click', async () => {
-  // Для примера подставляем размеры, если пользователь ещё ничего не ввёл
-  const demo = { floor_area: '50', ceiling_height: '2.7', rooms: '2', bathrooms: '1', perimeter: '28' };
-  Object.entries(demo).forEach(([k, v]) => {
-    if (!$(k).value) $(k).value = v;
-  });
-  const form = new FormData();
-  Object.entries(params()).forEach(([k, v]) => form.append(k, v));
+  // Dimensions stay empty on purpose: the demo estimates contain them.
+  const form = analysisForm();
   setLoading(true);
   try {
     const report = await post('/api/demo', form);
-    $('nameA').textContent = 'estimate_a.csv (демо)';
-    $('nameB').textContent = 'estimate_b.csv (демо)';
+    $('nameA').textContent = 'estimate_a.csv (demo)';
+    $('nameB').textContent = 'estimate_b.csv (demo)';
     $('zoneA').classList.add('loaded');
     $('zoneB').classList.add('loaded');
     render(report);
@@ -116,31 +153,48 @@ $('btnDemo').addEventListener('click', async () => {
   finally { setLoading(false); }
 });
 
-/* ---------- отрисовка отчёта ---------- */
-function render(report) {
+/* ---------- report rendering ---------- */
+function render(report, entry = null) {
   state.report = report;
+  state.entry = entry;
   state.activeFlag = null;
   state.activeEst = 'A';
   $('emptyState').hidden = true;
   $('report').hidden = false;
+
   const s = report.summary;
   $('reportSubtitle').textContent = s.has_comparison
-    ? 'Сравнили обе сметы. Ошибки в цифрах и просто отличия показаны отдельно, чтобы никого не обвинить зря.'
-    : 'Проверили одну смету. Загрузите вторую, чтобы увидеть, что изменилось.';
+    ? 'Both estimates were compared, even if their tables were built differently. Proven errors and plain differences are shown separately, so nobody is accused without reason.'
+    : 'One estimate was checked. Upload a second one to see what changed.';
 
   const c = report.confidence;
-  $('confidence').innerHTML = `<div class="num">${c.score}%</div><div class="lbl">уверенность отчёта</div>`;
+  $('confidence').innerHTML = `<div class="num">${c.score}%</div><div class="lbl">report confidence</div>`;
   $('confidence').title = c.factors.join('\n');
 
+  const quality = s.counts.data_quality
+    ? `<div class="card yellow"><div class="value">${s.counts.data_quality}</div><div class="label">incomplete line(s) found in the source</div></div>` : '';
   $('summary').innerHTML = `
-    <div class="card red"><div class="value">${money(s.proven_overpay)}</div><div class="label">ошибки в цифрах — можно требовать поправить</div></div>
-    <div class="card blue"><div class="value">${money(s.discussion_delta)}</div><div class="label">отличия смет — повод задать вопрос</div></div>
-    <div class="card"><div class="value">${s.counts.red + s.counts.fact + s.counts.yellow}</div><div class="label">найдено: ${s.counts.red} ошибок · ${s.counts.fact} отличий · ${s.counts.yellow} вопросов</div></div>
-    ${s.hidden ? `<div class="card"><div class="value">+${s.hidden}</div><div class="label">ещё замечаний (показаны самые важные)</div></div>` : ''}`;
+    <div class="card red"><div class="value">${money(s.proven_overpay)}</div><div class="label">proven calculation errors — ask for a correction</div></div>
+    <div class="card blue"><div class="value">${money(s.discussion_delta)}</div><div class="label">estimate differences — ask for the reason</div></div>
+    <div class="card"><div class="value">${s.counts.red + s.counts.fact + s.counts.yellow}</div><div class="label">found: ${s.counts.red} errors · ${s.counts.fact} differences · ${s.counts.yellow} questions</div></div>
+    ${quality}
+    ${s.hidden ? `<div class="card"><div class="value">+${s.hidden}</div><div class="label">more findings (only the most important are shown)</div></div>` : ''}`;
 
-  $('warnings').innerHTML = [...(report.warnings || []),
-    ...(report.ai && !report.ai.available ? ['ИИ сейчас недоступен, поэтому цифры проверены локально по формулам.'] : [])
-  ].map(w => `<div class="warn">⚠ ${esc(w)}</div>`).join('');
+  const notices = [...(report.warnings || [])];
+  if (report.ai && !report.ai.available) {
+    notices.push('AI is unavailable right now, so the figures were checked locally with formulas.');
+  }
+  $('warnings').innerHTML = notices.map(w => `<div class="warn">⚠ ${esc(w)}</div>`).join('');
+
+  if (entry) {
+    $('historyBanner').innerHTML = `Viewing saved report <b>#${esc(entry.id)}</b> from ${esc(entry.created_at)} under User ID <b>${esc(entry.user_id)}</b>. All source data is shown in the context panel below.`;
+    $('historyBanner').hidden = false;
+  } else if (report.history) {
+    $('historyBanner').innerHTML = `This report was saved to history as <b>#${esc(report.history.id)}</b> under User ID <b>${esc(userId())}</b>.`;
+    $('historyBanner').hidden = false;
+  } else {
+    $('historyBanner').hidden = true;
+  }
 
   const groups = { red: [], fact: [], yellow: [] };
   report.flags.forEach(f => (groups[f.category] || []).push(f));
@@ -148,8 +202,8 @@ function render(report) {
   $('factCount').textContent = `(${groups.fact.length})`;
   $('yellowCount').textContent = `(${groups.yellow.length})`;
 
-  for (const [key, el] of [['red','redFlags'],['fact','factFlags'],['yellow','yellowFlags']]) {
-    $(el).innerHTML = groups[key].map(f => flagHtml(f)).join('') || '<div class="hint">Пусто — это хорошо.</div>';
+  for (const [key, el] of [['red','redFlags'], ['fact','factFlags'], ['yellow','yellowFlags']]) {
+    $(el).innerHTML = groups[key].map(f => flagHtml(f)).join('') || '<div class="hint">Nothing here — that is good.</div>';
   }
   document.querySelectorAll('.flag').forEach(node => {
     node.addEventListener('click', () => selectFlag(node.dataset.id));
@@ -158,22 +212,27 @@ function render(report) {
   renderTabs();
   renderTable();
   if (report.flags.length) selectFlag(report.flags[0].id);
-  else $('detail').innerHTML = '<div class="detail-empty">Подозрительных позиций не найдено. Это не гарантия честности сметы, но математических ошибок по вашим размерам не обнаружено.</div>';
+  else $('detail').innerHTML = '<div class="detail-empty">No suspicious items found. This is not a guarantee of honesty, but no mathematical errors were detected for these dimensions.</div>';
+
+  if (entry) renderContext(entry);
+  else { $('contextPanel').hidden = true; $('contextPanel').innerHTML = ''; }
+
   $('report').scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
 function flagHtml(f) {
-  const amt = f.category === 'yellow' ? '' : `<div class="flag-amount">${money(f.amount)}</div>`;
+  const amt = f.amount ? `<div class="flag-amount">${money(f.amount)}</div>` : '';
   return `<div class="flag ${f.category}" data-id="${f.id}">
     <div class="flag-top"><div class="flag-title">${esc(f.title)}</div>${amt}</div>
-    <div class="flag-meta">${esc(f.estimate)} · строка ${esc(f.line)} · уверенность ${f.confidence}%</div>
+    <div class="flag-meta">${esc(f.estimate)} · line ${esc(f.line)} · confidence ${f.confidence}%</div>
   </div>`;
 }
 
 function renderTabs() {
   const keys = Object.keys(state.report.estimates || {});
+  if (!keys.includes(state.activeEst)) state.activeEst = keys[0] || 'A';
   $('tabs').innerHTML = keys.map(k =>
-    `<button class="tab ${k === state.activeEst ? 'active' : ''}" data-est="${esc(k)}">Смета ${esc(k)}</button>`
+    `<button class="tab ${k === state.activeEst ? 'active' : ''}" data-est="${esc(k)}">Estimate ${esc(k)}</button>`
   ).join('');
   document.querySelectorAll('.tab').forEach(b => b.addEventListener('click', () => {
     state.activeEst = b.dataset.est;
@@ -186,16 +245,17 @@ function renderTable() {
   const thead = document.querySelector('#itemsTable thead');
   const tbody = document.querySelector('#itemsTable tbody');
   if (!est) { thead.innerHTML = ''; tbody.innerHTML = ''; return; }
-  thead.innerHTML = '<tr><th>№</th><th>Работа (распознанная строка)</th><th class="num">Кол-во</th><th class="num">Цена</th><th class="num">Сумма</th></tr>';
+  thead.innerHTML = '<tr><th>No.</th><th>Work item (recognised line)</th><th class="num">Qty</th><th class="num">Price</th><th class="num">Amount</th></tr>';
   tbody.innerHTML = est.items.map(it => `<tr data-line="${esc(it.line)}" title="${esc(it.raw)}">
     <td>${esc(it.line)}</td><td>${esc(it.name)}</td>
-    <td class="num">${esc(it.qty ?? '—')} ${esc(it.unit || '')}</td>
-    <td class="num">${money(it.unit_price)}</td><td class="num">${money(it.amount)}</td>
+    <td class="num ${it.qty === null ? 'missing-value' : ''}">${it.qty === null ? '—' : esc(it.qty)}${it.qty === null ? '' : ' ' + esc(it.unit || '')}</td>
+    <td class="num ${it.unit_price === null ? 'missing-value' : ''}">${it.unit_price === null ? 'MISSING' : money(it.unit_price)}</td>
+    <td class="num ${it.amount === null ? 'missing-value' : ''}">${it.amount === null ? 'MISSING' : money(it.amount)}</td>
   </tr>`).join('');
   tbody.querySelectorAll('tr').forEach(tr => tr.addEventListener('click', () => {
     const line = tr.dataset.line;
-    const found = state.report.flags.find(f => String(f.line) === String(line) &&
-      (f.estimate === state.activeEst || f.estimate === 'A vs Б'));
+    const found = state.report.flags.find(f => String(f.line).split(',').map(x => x.trim()).includes(line) &&
+      (f.estimate === state.activeEst || f.estimate === 'A vs B'));
     if (found) selectFlag(found.id);
   }));
   highlight();
@@ -205,37 +265,156 @@ function selectFlag(id) {
   const f = state.report.flags.find(x => x.id === id);
   if (!f) return;
   state.activeFlag = f;
-  if (f.estimate !== 'A vs Б' && state.report.estimates[f.estimate]) {
+  if (f.estimate !== 'A vs B' && state.report.estimates[f.estimate]) {
     state.activeEst = f.estimate;
     renderTabs(); renderTable();
   }
   document.querySelectorAll('.flag').forEach(n => n.classList.toggle('active', n.dataset.id === id));
   highlight();
-  const label = {red:'ДОКАЗАННАЯ ОШИБКА', fact:'ОТЛИЧИЕ СМЕТ — УТОЧНИТЕ ПРИЧИНУ', yellow:'ВОПРОС ПРОРАБУ'}[f.category];
+  const label = {
+    red: 'PROVEN ERROR',
+    fact: 'ESTIMATE DIFFERENCE — ASK FOR THE REASON',
+    yellow: 'NEEDS CLARIFICATION',
+  }[f.category];
   $('detail').innerHTML = `<div class="detail">
     <span class="badge ${f.category}">${label}</span>
     <h3>${esc(f.title)}</h3>
     <div class="calc">${esc(f.calc)}</div>
-    ${f.raw ? `<div class="raw-line">Исходная строка: ${esc(f.raw)}</div>` : ''}
-    ${f.amount ? `<div class="conf-row">Сумма: <b>${money(f.amount)}</b>${f.category === 'red' ? ' — можно требовать исправить' : ' — пока просто вопрос, не доказательство'}</div>` : ''}
-    <h4>Что спросить</h4>
+    ${f.raw ? `<div class="raw-line">Source line: ${esc(f.raw)}</div>` : ''}
+    ${f.amount ? `<div class="conf-row">Amount: <b>${money(f.amount)}</b>${f.category === 'red' ? ' — you can ask for a correction' : ' — a question, not proof'}</div>` : ''}
+    <h4>What to ask</h4>
     <div class="message">${esc(f.question)}</div>
-    <h4>Сообщение, можно скопировать</h4>
+    <h4>Message you can copy</h4>
     <div class="message" id="msgText">${esc(f.message)}</div>
-    <button class="copy" id="btnCopy">Скопировать сообщение</button>
-    <div class="conf-row">Насколько мы уверены: ${f.confidence}%</div>
+    <button class="copy" id="btnCopy">Copy message</button>
+    <div class="conf-row">Confidence: ${f.confidence}%</div>
   </div>`;
   $('btnCopy').addEventListener('click', async () => {
     try {
       await navigator.clipboard.writeText(f.message);
-      $('btnCopy').textContent = 'Скопировано ✓';
-    } catch (_) { $('btnCopy').textContent = 'Выделите текст вручную'; }
+      $('btnCopy').textContent = 'Copied ✓';
+    } catch (_) { $('btnCopy').textContent = 'Please select the text manually'; }
   });
 }
 
 function highlight() {
+  const lines = String(state.activeFlag?.line || '').split(',').map(x => x.trim());
   document.querySelectorAll('#itemsTable tr').forEach(tr => {
-    tr.classList.toggle('row-active', !!state.activeFlag &&
-      String(tr.dataset.line) === String(state.activeFlag.line));
+    tr.classList.toggle('row-active', lines.includes(tr.dataset.line));
   });
 }
+
+/* ---------- history ---------- */
+$('btnCopyId').addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText(userId());
+    $('btnCopyId').textContent = 'Copied ✓';
+    setTimeout(() => { $('btnCopyId').textContent = 'Copy'; }, 1500);
+  } catch (_) { $('btnCopyId').textContent = 'Select manually'; }
+});
+
+$('user_id').addEventListener('change', () => {
+  userId();
+  $('historyList').hidden = true;
+});
+
+$('btnHistory').addEventListener('click', async () => {
+  setLoading(true);
+  try {
+    const data = await getJSON('/api/history?user_id=' + encodeURIComponent(userId()));
+    state.entries = data.entries;
+    renderHistoryList();
+  } catch (e) { showError(e.message); }
+  finally { setLoading(false); }
+});
+
+function renderHistoryList() {
+  const list = $('historyList');
+  if (!state.entries.length) {
+    list.innerHTML = '<div class="hint">No saved reports for this User ID yet.</div>';
+    list.hidden = false;
+    return;
+  }
+  list.innerHTML = state.entries.map(e => {
+    const files = Object.values(e.files || {}).join(' vs ') || 'one file';
+    const counts = e.counts || {};
+    return `<div class="history-item">
+      <div><b>#${esc(e.id)} · ${esc(e.title)}</b><br>
+        <small>${esc(e.created_at)} · ${esc(files)} · ${esc(e.confidence ?? '—')}% confidence · ${esc(counts.red ?? 0)} errors / ${esc(counts.fact ?? 0)} differences / ${esc(counts.yellow ?? 0)} questions</small></div>
+      <div class="history-actions">
+        <button class="btn btn-tiny" data-open="${e.id}">Open</button>
+        <button class="btn btn-tiny btn-danger" data-delete="${e.id}">Delete</button>
+      </div>
+    </div>`;
+  }).join('');
+  list.hidden = false;
+  list.querySelectorAll('[data-open]').forEach(b => b.addEventListener('click', () => openHistory(Number(b.dataset.open))));
+  list.querySelectorAll('[data-delete]').forEach(b => b.addEventListener('click', () => deleteHistory(Number(b.dataset.delete))));
+}
+
+async function openHistory(id) {
+  setLoading(true);
+  try {
+    const entry = await getJSON('/api/history/' + id + '?user_id=' + encodeURIComponent(userId()));
+    render(entry.report, entry);
+  } catch (e) { showError(e.message); }
+  finally { setLoading(false); }
+}
+
+async function deleteHistory(id) {
+  if (!confirm('Delete saved report #' + id + '?')) return;
+  try {
+    await fetch('/api/history/' + id + '?user_id=' + encodeURIComponent(userId()), { method: 'DELETE' });
+    state.entries = state.entries.filter(e => e.id !== id);
+    renderHistoryList();
+  } catch (_) { showError('Could not delete the report.'); }
+}
+
+function renderContext(entry) {
+  const panel = $('contextPanel');
+  const params = Object.entries(entry.parameters || {}).filter(([k]) => k !== 'geometry');
+  const paramRows = params.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(v.value ?? '—')}</td><td>${esc(v.source || '—')}</td><td>${esc(v.evidence || '')}</td></tr>`).join('');
+
+  const fileRows = (entry.stored_files || []).map(f =>
+    `<li>${esc(f.label)}: <a href="/api/history/${entry.id}/file/${esc(f.label)}?user_id=${encodeURIComponent(userId())}">${esc(f.filename)}</a> (${f.size} bytes)</li>`
+  ).join('') || '<li>No original files stored</li>';
+
+  const parsedHtml = Object.entries(entry.estimates || {}).map(([label, est]) => {
+    if (!est) return '';
+    const rows = (est.items || []).map(it => `<tr>
+      <td>${esc(it.line)}</td><td>${esc(it.name)}</td><td>${esc(it.tag)}</td>
+      <td>${esc(it.qty ?? '—')} ${esc(it.unit || '')}</td>
+      <td>${esc(it.unit_price ?? '—')}</td><td>${esc(it.amount ?? '—')}</td>
+      <td class="raw">${esc(it.raw)}</td></tr>`).join('');
+    const info = Object.entries(est.object_info || {}).map(([k, v]) => `${k}: ${v.value}`).join(' · ') || 'none';
+    return `<details class="context-details">
+      <summary>Estimate ${esc(label)} — full parsed data and raw rows</summary>
+      <p class="micro">Source: ${esc(est.source)} · layout notes: ${esc((est.layout_notes || []).join('; ') || 'none')} · object data from file: ${esc(info)}</p>
+      <div class="table-wrap"><table><thead><tr><th>Line</th><th>Name</th><th>Tag</th><th>Qty</th><th>Price</th><th>Amount</th><th>Raw source</th></tr></thead><tbody>${rows}</tbody></table></div>
+      <details class="context-details"><summary>Original table rows (JSON)</summary><pre>${esc(JSON.stringify(est.raw_rows || [], null, 2))}</pre></details>
+    </details>`;
+  }).join('');
+
+  panel.innerHTML = `<h3 class="split-title">Saved analysis context</h3>
+    <p class="micro">Everything below was stored when this check was saved, including the original values entered by the user.</p>
+    <details class="context-details" open><summary>Object parameters and their sources</summary>
+      <div class="table-wrap"><table><thead><tr><th>Parameter</th><th>Value</th><th>Source</th><th>Evidence</th></tr></thead><tbody>${paramRows}</tbody></table></div>
+      <pre>${esc(JSON.stringify(entry.parameters?.geometry || {}, null, 2))}</pre>
+    </details>
+    <details class="context-details"><summary>Uploaded files (download originals)</summary><ul>${fileRows}</ul></details>
+    ${parsedHtml}
+    <details class="context-details"><summary>Form values at the time of the check</summary><pre>${esc(JSON.stringify(entry.form_params || {}, null, 2))}</pre></details>
+    <button class="btn btn-ghost" id="btnDownloadJson" type="button">Download full report JSON</button>`;
+  panel.hidden = false;
+  $('btnDownloadJson').addEventListener('click', () => {
+    const blob = new Blob([JSON.stringify(entry, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'bidscan-report-' + entry.id + '.json';
+    a.click();
+    URL.revokeObjectURL(url);
+  });
+}
+
+initUser();

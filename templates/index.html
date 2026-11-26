@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="ru">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Смета под лупой — проверка сметы</title>
+  <title>BidScan — construction estimate check</title>
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
@@ -11,174 +11,193 @@
   <div class="brand">
     <div class="logo">⌕</div>
     <div>
-      <h1>Смета под лупой</h1>
-      <p>Проверим цифры до того, как вы подпишете договор</p>
+      <h1>BidScan</h1>
+      <p>Check the numbers before you sign the contract</p>
     </div>
   </div>
-  <div id="aiStatus" class="pill pill-muted">Подключаем проверку…</div>
+  <div id="aiStatus" class="pill pill-muted">Connecting the AI checker…</div>
 </header>
 
 <main class="layout">
   <section class="panel setup">
-    <h2><span class="step">0</span> Как это работает</h2>
+    <h2><span class="step">0</span> How it works</h2>
     <ol class="steps">
-      <li><span class="n">1</span><span>Введите размеры помещения</span></li>
-      <li><span class="n">2</span><span>Загрузите смету. Вторую — если хотите сравнить</span></li>
-      <li><span class="n">3</span><span>Нажмите «Проверить» и прочитайте понятный отчёт</span></li>
+      <li><span class="n">1</span><span>Add room dimensions — or leave them empty. BidScan reads them from the estimate.</span></li>
+      <li><span class="n">2</span><span>Upload one or two estimates. Different column layouts are fine.</span></li>
+      <li><span class="n">3</span><span>Press <b>Check estimate</b> and read a plain-English report.</span></li>
     </ol>
     <div class="info-box">
-      <b>Что такое смета?</b><br>
-      Это таблица от подрядчика: какая работа, в чём измеряется (м², штуки, килограммы),
-      сколько её, цена за единицу и итоговая сумма.
+      <b>What is an estimate?</b><br>
+      A contractor's table with the work item, its unit (m², pieces, kg), the quantity,
+      the unit price and the line amount.
     </div>
 
-    <h2><span class="step">1</span> Размеры помещения</h2>
-    <p class="hint">Введите цифры, которые знаете. Можно только площадь пола и высоту — остальное необязательно.</p>
+    <h2><span class="step">1</span> Room dimensions <small>(optional)</small></h2>
+    <p class="hint">Fill in what you know. If you leave this empty, BidScan looks for these values in the estimate.</p>
 
     <div class="form-grid">
       <label class="field">
-        <span>Площадь пола, м² <b>*</b></span>
-        <input id="floor_area" type="number" step="0.1" min="1" placeholder="например, 50">
-        <small class="field-hint">Длина × ширина комнаты. Для квартиры — сложите площади комнат.</small>
+        <span>Floor area, m²</span>
+        <input id="floor_area" type="number" step="0.1" min="0" placeholder="e.g. 50">
+        <small class="field-hint">Length x width. For an apartment, add the rooms together.</small>
       </label>
       <label class="field">
-        <span>Высота потолков, м <b>*</b></span>
-        <input id="ceiling_height" type="number" step="0.1" min="1" placeholder="например, 2,7">
-        <small class="field-hint">Обычно 2,5–2,7 м. Есть в смете или замерьте рулеткой.</small>
+        <span>Ceiling height, m</span>
+        <input id="ceiling_height" type="number" step="0.1" min="0" placeholder="e.g. 2.7">
+        <small class="field-hint">Usually 2.5–2.7 m. It is often written in the estimate.</small>
       </label>
       <label class="field">
-        <span>Сколько комнат</span>
-        <input id="rooms" type="number" step="1" min="0" placeholder="например, 2">
-        <small class="field-hint">Жилые комнаты, без кухни и санузла. Можно оставить пустым.</small>
+        <span>Number of rooms</span>
+        <input id="rooms" type="number" step="1" min="0" placeholder="e.g. 2">
+        <small class="field-hint">Living rooms, excluding kitchen and bathroom. Optional.</small>
       </label>
       <label class="field">
-        <span>Сколько санузлов</span>
-        <input id="bathrooms" type="number" step="1" min="0" placeholder="например, 1">
-        <small class="field-hint">Ванная и туалет считаются отдельно: ванная + туалет = 2.</small>
+        <span>Number of bathrooms</span>
+        <input id="bathrooms" type="number" step="1" min="0" placeholder="e.g. 1">
+        <small class="field-hint">A bathroom and a separate toilet count as two.</small>
       </label>
     </div>
 
     <div class="why">
-      <b>Зачем спрашиваем про санузлы?</b>
-      От их количества зависит объём плитки, труб и сантехники.
-      Один санузел и два — это разные объёмы работ, поэтому без этой цифры проверка была бы неточной.
-      Также числа нужны, чтобы поймать завышенную площадь стен и пола.
+      <b>Why ask about bathrooms?</b>
+      The number of bathrooms changes the amount of tile, pipework and sanitaryware.
+      One bathroom and two are different scopes of work. The same dimensions also help
+      detect inflated wall and floor areas.
     </div>
 
     <details class="advanced">
-      <summary>Знаете точный периметр или площадь стен? (необязательно)</summary>
+      <summary>Know the exact perimeter or wall area? (optional)</summary>
       <div class="form-grid">
         <label class="field">
-          <span>Периметр стен, м</span>
-          <input id="perimeter" type="number" step="0.1" min="0" placeholder="например, 28">
-          <small class="field-hint">Сумма длин всех стен комнаты. Уточнит проверку площади.</small>
+          <span>Wall perimeter, m</span>
+          <input id="perimeter" type="number" step="0.1" min="0" placeholder="e.g. 28">
+          <small class="field-hint">Total length of the walls. Makes area checks more precise.</small>
         </label>
         <label class="field">
-          <span>Площадь стен по БТИ, м²</span>
-          <input id="wall_area" type="number" step="0.1" min="0" placeholder="например, 76">
-          <small class="field-hint">Самый точный вариант, если есть документы БТИ.</small>
+          <span>Wall area, m²</span>
+          <input id="wall_area" type="number" step="0.1" min="0" placeholder="e.g. 76">
+          <small class="field-hint">The most accurate option if you have official plans.</small>
         </label>
       </div>
     </details>
 
-    <h2><span class="step">2</span> Сметы подрядчика</h2>
+    <h2><span class="step">2</span> Contractor estimates</h2>
     <div class="format-help">
-      <b>Что именно загружать</b>
+      <b>What to upload</b>
       <ul>
-        <li><b>Excel (.xlsx) или CSV (.csv)</b> — файл с таблицей. Проверяется точнее всего.</li>
-        <li><b>Фото или скриншот</b> — сфотографируйте лист сметы телефоном, текст распознается сам.</li>
-        <li><b>PDF пока не подходит</b> — попросите прораба прислать Excel или фото.</li>
+        <li><b>Excel (.xlsx) or CSV (.csv)</b> — a table. Checked most accurately.</li>
+        <li><b>Photo or screenshot</b> — take a picture of the sheet; text is recognised automatically.</li>
+        <li><b>PDF is not supported yet</b> — ask the contractor for Excel or a photo.</li>
+        <li><b>Different layouts are fine</b> — empty or shifted columns are mapped by their headings.</li>
       </ul>
     </div>
     <details class="example">
-      <summary>Посмотреть, как выглядит подходящая смета</summary>
+      <summary>See an example of a suitable estimate</summary>
       <table class="mini-table">
-        <thead><tr><th>Работа</th><th>Ед.</th><th>Кол-во</th><th>Цена</th><th>Сумма</th></tr></thead>
+        <thead><tr><th>Work item</th><th>Unit</th><th></th><th>Qty</th><th>Price</th><th>Amount</th></tr></thead>
         <tbody>
-          <tr><td>Шпаклевание стен</td><td>м²</td><td>48</td><td>380 ₽</td><td>18 240 ₽</td></tr>
-          <tr><td>Укладка плитки пола</td><td>м²</td><td>52</td><td>950 ₽</td><td>49 400 ₽</td></tr>
+          <tr><td>Wall putty</td><td>m²</td><td></td><td>48</td><td>380 RUB</td><td>18,240 RUB</td></tr>
+          <tr><td>Floor tiling</td><td>m²</td><td></td><td>52</td><td>950 RUB</td><td>49,400 RUB</td></tr>
         </tbody>
       </table>
-      <p class="micro">Главное — чтобы были колонки «работа / единица / количество / цена / сумма».</p>
+      <p class="micro">The empty column above is intentional: BidScan ignores blank columns and reads the headings.</p>
     </details>
 
     <div class="zones">
       <label class="zone" id="zoneA">
         <input type="file" id="fileA" accept=".csv,.txt,.xlsx,.png,.jpg,.jpeg,.webp" hidden>
         <span class="zone-icon">A</span>
-        <span class="zone-text"><b>Первая смета</b><small>что прислали сразу · нажмите или перетащите файл</small></span>
-        <span class="file-name" id="nameA">не загружена</span>
+        <span class="zone-text"><b>First estimate</b><small>the original one · click or drop a file</small></span>
+        <span class="file-name" id="nameA">not uploaded</span>
       </label>
       <label class="zone" id="zoneB">
         <input type="file" id="fileB" accept=".csv,.txt,.xlsx,.png,.jpg,.jpeg,.webp" hidden>
-        <span class="zone-icon">Б</span>
-        <span class="zone-text"><b>Вторая смета</b><small>после пересчёта или от другого подрядчика</small></span>
-        <span class="file-name" id="nameB">не загружена</span>
+        <span class="zone-icon">B</span>
+        <span class="zone-text"><b>Second estimate</b><small>a revision or another contractor's quote</small></span>
+        <span class="file-name" id="nameB">not uploaded</span>
       </label>
     </div>
-    <p class="micro">Вторую смету можно не загружать — тогда проверим только первую.</p>
+    <p class="micro">The second estimate is optional. With only one file BidScan checks arithmetic and geometry.</p>
 
     <div class="actions">
-      <button id="btnDemo" class="btn btn-ghost" type="button">Показать на примере</button>
-      <button id="btnAnalyze" class="btn btn-primary" type="button">Проверить смету →</button>
+      <button id="btnDemo" class="btn btn-ghost" type="button">Try the demo</button>
+      <button id="btnAnalyze" class="btn btn-primary" type="button">Check estimate →</button>
     </div>
     <div id="errorBox" class="error-box" hidden></div>
+
+    <h2><span class="step">3</span> Your report history</h2>
+    <p class="hint">Every check is saved under this User ID. Use the same ID later or on another device to reopen it.</p>
+    <label class="field">
+      <span>User ID</span>
+      <div class="id-row">
+        <input id="user_id" type="text" maxlength="120" spellcheck="false">
+        <button id="btnCopyId" class="btn btn-tiny" type="button">Copy</button>
+      </div>
+      <small class="field-hint">You can change this ID. Reports are private to the exact ID you enter.</small>
+    </label>
+    <div class="actions">
+      <button id="btnHistory" class="btn btn-ghost" type="button">Load my reports</button>
+    </div>
+    <div id="historyList" class="history-list" hidden></div>
   </section>
 
   <section class="panel results" id="results">
     <div class="empty" id="emptyState">
       <div class="empty-icon">⌕</div>
-      <h3>Здесь будет отчёт</h3>
-      <p>Простыми словами покажем: где цифры не сходятся, где надо спросить прораба,
-         и дадим готовое сообщение, которое можно скопировать и отправить.</p>
+      <h3>Your report will appear here</h3>
+      <p>BidScan shows in plain words where numbers do not add up, what to ask the contractor,
+         and gives you a ready-made message you can copy and send.</p>
       <ul class="promises">
-        <li><b>Красное</b> — ошибка в расчёте, её можно доказать</li>
-        <li><b>Жёлтое</b> — вопрос подрядчику, а не обвинение</li>
-        <li><b>Синее</b> — чем одна смета отличается от другой</li>
+        <li><b>Red</b> — a provable calculation error</li>
+        <li><b>Blue</b> — how two estimates differ, without accusing anyone</li>
+        <li><b>Yellow</b> — a question or missing data that needs clarification</li>
       </ul>
     </div>
 
     <div id="report" hidden>
       <div class="report-head">
         <div>
-          <h2>Результат проверки</h2>
+          <h2>BidScan result</h2>
           <p class="hint" id="reportSubtitle"></p>
         </div>
         <div class="confidence" id="confidence"></div>
       </div>
 
+      <div id="historyBanner" class="history-banner" hidden></div>
       <div class="summary" id="summary"></div>
       <div id="warnings"></div>
 
       <div class="flag-columns">
         <div class="flag-column">
-          <h3 class="col-title red">Доказано: ошибка в цифрах <span id="redCount"></span></h3>
+          <h3 class="col-title red">Proven arithmetic errors <span id="redCount"></span></h3>
           <div id="redFlags" class="flag-list"></div>
         </div>
         <div class="flag-column">
-          <h3 class="col-title fact">Чем сметы отличаются <span id="factCount"></span></h3>
+          <h3 class="col-title fact">How the estimates differ <span id="factCount"></span></h3>
           <div id="factFlags" class="flag-list"></div>
-          <h3 class="col-title yellow">Нужно уточнить у прораба <span id="yellowCount"></span></h3>
+          <h3 class="col-title yellow">Needs clarification <span id="yellowCount"></span></h3>
           <div id="yellowFlags" class="flag-list"></div>
         </div>
       </div>
 
       <div class="split">
         <div class="split-left">
-          <h3 class="split-title">Строки сметы</h3>
+          <h3 class="split-title">Estimate lines</h3>
           <div class="tabs" id="tabs"></div>
           <div class="table-wrap"><table id="itemsTable"><thead></thead><tbody></tbody></table></div>
         </div>
         <div class="split-right" id="detail">
-          <div class="detail-empty">Нажмите на флаг или на строку в таблице — здесь появится расчёт и готовое сообщение.</div>
+          <div class="detail-empty">Click a finding or a table row to see the calculation and a ready-made message.</div>
         </div>
       </div>
+
+      <div id="contextPanel" class="context-panel" hidden></div>
     </div>
   </section>
 </main>
 
 <footer>
-  Все суммы считаются по формулам на вашем компьютере. Искусственный интеллект только читает текст сметы.
+  BidScan calculates all figures with deterministic Python formulas. AI only reads the estimate text.
 </footer>
 
 <script src="/static/app.js"></script>

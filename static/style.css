@@ -124,6 +124,7 @@ body {
 .card.red .value { color: var(--red); }
 .card.blue .value { color: var(--blue); }
 .card.green .value { color: var(--green); }
+.card.yellow .value { color: var(--yellow); }
 
 .warn { border: 1px solid #6b5324; background: #2b2314; color: #f2d79c; border-radius: 9px; padding: 9px 12px; font-size: 12px; margin: 6px 0; }
 
@@ -181,7 +182,7 @@ td.raw { color: var(--muted); max-width: 260px; }
 
 footer { color: #66758a; text-align: center; font-size: 11px; padding: 0 32px 28px; }
 
-/* Понятные подсказки */
+/* Clear hints and saved-history views */
 .steps { list-style: none; padding: 0; margin: 0 0 12px; display: grid; gap: 7px; }
 .steps li { display: flex; align-items: center; gap: 9px; font-size: 12.5px; }
 .steps .n {
@@ -209,6 +210,42 @@ footer { color: #66758a; text-align: center; font-size: 11px; padding: 0 32px 28
 .mini-table th, .mini-table td { border: 1px solid var(--line); padding: 5px 6px; text-align: left; }
 .mini-table th { background: #1d2734; color: var(--muted); }
 .split-title { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .5px; margin: 0 0 9px; }
+
+.id-row { display: flex; gap: 6px; align-items: stretch; }
+.id-row input { flex: 1; min-width: 0; }
+.btn-tiny { padding: 6px 10px; font-size: 11.5px; flex: 0 0 auto; }
+.btn-danger { background: #3a1f27; color: #ffb3b8; border: 1px solid #6f3541; }
+.btn-danger:hover { background: #4a2731; }
+
+.history-list { display: grid; gap: 7px; margin-top: 10px; }
+.history-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px;
+  padding: 9px 11px; font-size: 12px;
+}
+.history-item small { color: var(--muted); font-size: 10.5px; }
+.history-actions { display: flex; gap: 5px; flex: 0 0 auto; }
+
+.history-banner {
+  background: #142a33; border: 1px solid #265464; color: #cfe6ee;
+  border-radius: 10px; padding: 9px 12px; font-size: 12px; margin: 12px 0;
+}
+.history-banner b { color: var(--teal); }
+
+.context-panel { margin-top: 22px; border-top: 1px solid var(--line); padding-top: 16px; }
+.context-details {
+  border: 1px solid var(--line); border-radius: 10px; background: var(--panel-2);
+  padding: 10px 12px; margin: 8px 0;
+}
+.context-details summary { cursor: pointer; font-size: 12.5px; color: var(--blue); }
+.context-details pre {
+  white-space: pre-wrap; word-break: break-word; max-height: 260px; overflow: auto;
+  background: #111923; border: 1px solid var(--line); border-radius: 8px;
+  padding: 10px; font-size: 10.5px; color: #b9c8da;
+}
+.context-panel a { color: var(--teal); }
+.missing-value { color: var(--yellow); font-weight: 700; }
+td.raw { max-width: 240px; overflow-wrap: anywhere; }
 
 @media (max-width: 1100px) {
   .layout { grid-template-columns: 1fr; padding: 16px; }

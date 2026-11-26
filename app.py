@@ -1,57 +1,163 @@
-"""Сервер «Сметы под лупой». Ключ Groq остаётся на сервере."""
-from flask import Flask, jsonify, render_template, request
+"""BidScan Flask server. The AI key stays on the server in .env."""
+import io
+import re
+import uuid
+from statistics import median
+
+from flask import Flask, jsonify, render_template, request, send_file
 from werkzeug.exceptions import RequestEntityTooLarge
 
+import history
 from config import MAX_UPLOAD_MB, SAMPLES_DIR
 from engine import analyze
 from parser import AIUnavailable, NotAnEstimate, check_ai_status, parse_estimate
+from ontology import canonical_unit
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_MB * 1024 * 1024
+history.init_db()
+
+_USER_ID_RE = re.compile(r"^[A-Za-z0-9_@.\-]{1,120}$")
+_PARAM_FIELDS = ("floor_area", "ceiling_height", "rooms", "bathrooms", "perimeter", "wall_area")
+
+
+def _user_id(value):
+    value = str(value or "").strip()
+    if _USER_ID_RE.fullmatch(value):
+        return value
+    return "user-" + uuid.uuid4().hex[:12]
 
 
 def _params_from(form):
     data = {}
-    for key in ("floor_area", "ceiling_height", "rooms", "bathrooms", "perimeter", "wall_area"):
+    for key in _PARAM_FIELDS:
         value = form.get(key, "")
         value = value.strip() if isinstance(value, str) else value
         if value in (None, ""):
             data[key] = None
             continue
         try:
-            data[key] = float(value)
+            number = float(str(value).replace(",", "."))
         except (TypeError, ValueError):
-            raise ValueError(f"Поле «{key}» должно быть числом")
-    if not data.get("floor_area") or data["floor_area"] <= 0:
-        raise ValueError("Укажите площадь пола больше нуля")
-    if not data.get("ceiling_height") or data["ceiling_height"] <= 0:
-        raise ValueError("Укажите высоту потолков больше нуля")
+            raise ValueError(f"Field '{key}' must be a number.")
+        if number < 0:
+            raise ValueError(f"Field '{key}' cannot be negative.")
+        data[key] = number
+    for key in ("floor_area", "ceiling_height"):
+        if data[key] is not None and data[key] <= 0:
+            raise ValueError(f"Field '{key}' must be greater than zero.")
     return data
 
 
-def _run(files, params, use_ai=True):
-    parsed = {}
-    warnings = []
+def _resolve_params(form_params, parsed, warnings):
+    """Use entered values first, then values found inside the estimates.
+
+    This makes the check work when the user forgets the fields at the top:
+    the estimates themselves contain the object dimensions in most cases.
+    """
+    params, sources = {}, {}
+    found = {}
+    for label, est in (("A", parsed.get("A")), ("B", parsed.get("B"))):
+        if not est:
+            continue
+        for key, entry in (est.get("object_info") or {}).items():
+            if key not in _PARAM_FIELDS:
+                continue
+            value = entry.get("value") if isinstance(entry, dict) else entry
+            evidence = entry.get("evidence") if isinstance(entry, dict) else ""
+            found.setdefault(key, (value, f"estimate {label}", evidence))
+
+    for key in _PARAM_FIELDS:
+        entered = form_params.get(key)
+        recovered = found.get(key)
+        if entered is not None:
+            params[key] = entered
+            sources[key] = {"source": "entered by user", "evidence": ""}
+            if recovered and recovered[0] is not None and \
+                    abs(float(recovered[0]) - entered) > max(0.01, abs(entered) * 0.02):
+                warnings.append(
+                    f"Your '{key}' ({entered}) differs from the value found in the estimate "
+                    f"({recovered[0]}); your value is used."
+                )
+        elif recovered and recovered[0] is not None:
+            params[key] = recovered[0]
+            sources[key] = {"source": recovered[1], "evidence": recovered[2]}
+        else:
+            params[key] = None
+
+    if params.get("floor_area") is None:
+        candidates = []
+        for est in parsed.values():
+            for item in est.get("items", []):
+                if item.get("tag") in ("floor.screed", "floor.tile", "floor.laminate") \
+                        and canonical_unit(item.get("unit")) == "m2" and item.get("qty"):
+                    candidates.append(float(item["qty"]))
+        if candidates:
+            params["floor_area"] = round(median(candidates), 1)
+            sources["floor_area"] = {
+                "source": "inferred from floor work quantities",
+                "evidence": "Median quantity of floor-area work lines in the estimate.",
+            }
+            warnings.append("Floor area was not stated directly; it was inferred from floor work quantities.")
+
+    if params.get("ceiling_height") is None:
+        params["ceiling_height"] = 2.7
+        sources["ceiling_height"] = {
+            "source": "assumption",
+            "evidence": "Typical ceiling height; add the real height for exact geometry checks.",
+        }
+        warnings.append("Ceiling height was not found in the form or the estimate; 2.7 m was assumed.")
+
+    return params, sources
+
+
+def _run(files, form_params, user_id, use_ai=True):
+    parsed, warnings, stored_files = {}, [], {}
     for label in ("A", "B"):
         storage = files.get(label)
         if not storage or not storage.filename:
             continue
         data = storage.read()
         if not data:
-            raise NotAnEstimate(f"Файл сметы {label} пустой")
+            raise NotAnEstimate(f"Estimate {label} is empty.")
         est, warns = parse_estimate(data, storage.filename, use_ai=use_ai)
         parsed[label] = est
+        stored_files[label] = {"filename": storage.filename, "size": len(data), "bytes": data}
         warnings += [f"{label}: {w}" for w in warns]
+    if "A" not in parsed and "B" in parsed:
+        parsed["A"], parsed["B"] = parsed["B"], None
+        stored_files["A"], stored_files["B"] = stored_files["B"], None
+        warnings.append("Only one estimate was readable; it is shown as estimate A.")
     if "A" not in parsed:
-        raise NotAnEstimate("Загрузите хотя бы одну смету")
-    report = analyze(parsed.get("A"), params, parsed.get("B"), warnings)
+        raise NotAnEstimate("Upload at least one estimate.")
+
+    params, sources = _resolve_params(form_params, parsed, warnings)
+    report = analyze(parsed.get("A"), params, parsed.get("B"), warnings,
+                     param_sources=sources)
     report["ai"] = check_ai_status()
+
+    file_meta = {k: {kk: vv for kk, vv in v.items() if kk != "bytes"}
+                 for k, v in stored_files.items() if v}
+    file_bytes = {k: (v["filename"], v["bytes"]) for k, v in stored_files.items() if v}
+    payload = {
+        "title": ("Estimate comparison" if parsed.get("B") else "Single estimate check"),
+        "user_id": user_id,
+        "form_params": form_params,
+        "parameters": report["parameters"],
+        "files": file_meta,
+        "estimates": parsed,
+        "report": report,
+        "warnings": warnings,
+        "ai": report["ai"],
+    }
+    saved = history.save_entry(user_id, payload, file_bytes)
+    report["history"] = saved
     return report
 
 
 @app.errorhandler(RequestEntityTooLarge)
 def too_large(_):
-    return jsonify(error=f"Файл слишком большой — максимум {MAX_UPLOAD_MB} МБ"), 413
+    return jsonify(error=f"File is too large - the limit is {MAX_UPLOAD_MB} MB."), 413
 
 
 @app.route("/")
@@ -68,6 +174,7 @@ def status():
 def demo():
     try:
         params = _params_from(request.form)
+        user_id = _user_id(request.form.get("user_id"))
         files = {}
         for label, name in (("A", "estimate_a.csv"), ("B", "estimate_b.csv")):
             path = SAMPLES_DIR / name
@@ -76,10 +183,12 @@ def demo():
                     def __init__(self, filename, payload):
                         self.filename = filename
                         self._payload = payload
+
                     def read(self):
                         return self._payload
+
                 files[label] = _Fake(name, path.read_bytes())
-        return jsonify(_run(files, params))
+        return jsonify(_run(files, params, user_id))
     except ValueError as exc:
         return jsonify(error=str(exc)), 400
     except (NotAnEstimate, AIUnavailable) as exc:
@@ -90,19 +199,65 @@ def demo():
 def analyze_route():
     try:
         params = _params_from(request.form)
+        user_id = _user_id(request.form.get("user_id"))
         files = {
             "A": request.files.get("estimate_a"),
             "B": request.files.get("estimate_b"),
         }
-        return jsonify(_run(files, params))
+        return jsonify(_run(files, params, user_id))
     except ValueError as exc:
         return jsonify(error=str(exc)), 400
     except NotAnEstimate as exc:
-        return jsonify(error=f"Похоже, это не смета: {exc}. Ранее загруженная смета осталась на месте."), 400
+        return jsonify(error=f"This does not look like an estimate: {exc}. "
+                             "Previously selected files were not changed."), 400
     except AIUnavailable as exc:
         if exc.reason == "vision_required":
-            return jsonify(error="AI Vision недоступен. Пока загрузите таблицу .xlsx или .csv."), 400
-        return jsonify(error=f"Нейросеть недоступна: {exc.reason}. Для таблиц доступна локальная проверка."), 400
+            return jsonify(error="AI Vision is unavailable. Please upload an .xlsx or .csv table."), 400
+        return jsonify(error=f"The AI is unavailable ({exc.reason}). Tables can still be checked locally."), 400
+
+
+@app.route("/api/history", methods=["GET"])
+def history_list():
+    user_id = request.args.get("user_id", "").strip()
+    if not user_id:
+        return jsonify(error="user_id is required."), 400
+    return jsonify({"user_id": user_id, "entries": history.list_entries(user_id)})
+
+
+@app.route("/api/history/<int:entry_id>", methods=["GET"])
+def history_detail(entry_id):
+    user_id = request.args.get("user_id", "").strip()
+    if not user_id:
+        return jsonify(error="user_id is required."), 400
+    entry = history.get_entry(user_id, entry_id)
+    if entry is None:
+        return jsonify(error="History entry not found for this user ID."), 404
+    return jsonify(entry)
+
+
+@app.route("/api/history/<int:entry_id>", methods=["DELETE"])
+def history_delete(entry_id):
+    user_id = request.args.get("user_id", "").strip()
+    if not user_id:
+        return jsonify(error="user_id is required."), 400
+    if not history.delete_entry(user_id, entry_id):
+        return jsonify(error="History entry not found for this user ID."), 404
+    return jsonify({"deleted": entry_id})
+
+
+@app.route("/api/history/<int:entry_id>/file/<label>", methods=["GET"])
+def history_file(entry_id, label):
+    user_id = request.args.get("user_id", "").strip()
+    if not user_id:
+        return jsonify(error="user_id is required."), 400
+    if label not in ("A", "B"):
+        return jsonify(error="Unknown estimate label."), 400
+    found = history.get_file(user_id, entry_id, label)
+    if found is None:
+        return jsonify(error="File not found for this history entry."), 404
+    filename, content = found
+    return send_file(io.BytesIO(content), as_attachment=True, download_name=filename,
+                     mimetype="application/octet-stream")
 
 
 if __name__ == "__main__":

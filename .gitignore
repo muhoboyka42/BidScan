@@ -16,7 +16,9 @@ env/
 Thumbs.db
 desktop.ini
 
-# Секреты и загрузки (НЕ коммитить!)
+# Secrets and uploads (never commit!)
 .env
 uploads/
+history.db
+history.db-*
 benchmark_report.md

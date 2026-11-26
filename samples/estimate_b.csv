@@ -1,8 +1,8 @@
-№;Наименование работ;Ед.изм;Кол-во;Цена, ₽;Сумма, ₽
-1;Шпаклевание стен;м2;48;340;16320
-2;Грунтовка стен;м2;48;70;3360
-3;Покраска стен в два слоя;м2;48;290;13920
-4;Укладка плитки пол;м2;52;880;45760
-5;Шпаклевка гипсовая 25 кг;кг;130;28;3640
-6;Электромонтаж под ключ;компл;1;78000;78000
-Итого;;;;;161000
+Object data;Floor area 50 m2;Ceiling height 2.7 m;Rooms 2;Bathrooms 1;Perimeter 28 m
+Description;Qty;Unit;Rate RUB;Line total RUB
+Wall finishing package;48;m2;800;38400
+Floor tiling;52;sqm;880;45760
+Putty 25 kg;130;kg;28;3640
+Electrical turnkey;1;set;78000;78000
+Socket and switch installation;18;pcs;1200;21600
+Total;;;;187400

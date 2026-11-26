@@ -1,4 +1,4 @@
-"""Настройки проекта. Ключ хранится только на сервере в .env."""
+"""Project settings. The AI key is kept only on the server in .env."""
 import os
 from pathlib import Path
 
@@ -19,12 +19,12 @@ def _load_env():
 
 _load_env()
 
-# OpenAI-совместимый шлюз ARK Cloud (ключ с https://shop.ark-labs.cloud/dashboard)
+# OpenAI-compatible ARK Cloud gateway (key from https://shop.ark-labs.cloud/dashboard)
 AI_BASE_URL = os.getenv("AI_BASE_URL", "https://api.ark-labs.cloud/api/v1").strip()
 AI_API_KEY = os.getenv("AI_API_KEY", "").strip()
 
-# Qwen3.6 — быстрая мультимодальная модель: понимает таблицы и фото смет.
-# Остальные — запасные, если основная временно недоступна.
+# Qwen3.6 is a fast multimodal model: it reads tables and estimate photos.
+# The others are fallbacks if the primary model is temporarily unavailable.
 TEXT_MODELS = [
     m.strip() for m in os.getenv(
         "AI_TEXT_MODELS",
@@ -41,6 +41,7 @@ VISION_MODELS = [
 REQUEST_TIMEOUT = float(os.getenv("AI_TIMEOUT", "40"))
 UPLOAD_DIR = BASE_DIR / "uploads"
 SAMPLES_DIR = BASE_DIR / "samples"
+HISTORY_DB = BASE_DIR / "history.db"
 MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "10"))
 
 ALLOWED_TABLE = {".csv", ".txt", ".xlsx"}

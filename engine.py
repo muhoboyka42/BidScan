@@ -1,9 +1,19 @@
-"""Детерминированный движок верификации.
+"""Deterministic verification engine.
 
-LLM НЕ участвует в расчётах: только этот модуль решает, где ошибка и сколько она стоит.
-Каждый флаг содержит формулу, исходную строку и готовое сообщение подрядчику.
+The LLM does not participate in calculations: only this module decides what is
+proven, what is merely different, and what needs clarification. Every flag
+contains the formula, the source line and a ready-to-send message.
 """
-from ontology import PACKAGES, TAGS, geometry, is_area, tag_label, norm_unit
+import difflib
+import re
+from statistics import median
+
+from ontology import (PACKAGES, TAGS, canonical_unit, geometry, is_area,
+                      tag_label, units_compatible)
+
+FLAG_LIMIT = 16
+_STOP_WORDS = {"work", "works", "the", "and", "for", "with", "under", "key", "turnkey",
+               "под", "ключ", "работ", "работы", "работа", "монтаж", "установк", "выполн"}
 
 
 def num(x):
@@ -11,7 +21,7 @@ def num(x):
         return "—"
     try:
         f = float(x)
-        return str(int(f)) if abs(f - round(f)) < 0.01 else f"{f:,.2f}".replace(",", " ")
+        return str(int(f)) if abs(f - round(f)) < 0.01 else f"{f:,.2f}"
     except (TypeError, ValueError):
         return str(x)
 
@@ -20,7 +30,7 @@ def rub(x):
     if x is None:
         return "—"
     sign = "-" if x < 0 else ""
-    return sign + f"{abs(round(float(x))):,}".replace(",", " ") + " ₽"
+    return sign + f"{abs(round(float(x))):,}".replace(",", " ") + " RUB"
 
 
 def pct(x):
@@ -46,7 +56,7 @@ def _flag(category, code, title, estimate, line, raw, calc, amount=0.0,
 
 
 def _greeting():
-    return "Здравствуйте! Помогите, пожалуйста, разобраться с одной позицией в смете."
+    return "Hello! Could you please help me clarify one item in the estimate?"
 
 
 def _arithmetic(est, items, label):
@@ -60,20 +70,20 @@ def _arithmetic(est, items, label):
         if abs(diff) <= max(1.0, abs(expected) * 0.001):
             continue
         line = num(it.get("line"))
-        unit = it.get("unit") or "ед."
-        direction = "завышена" if diff > 0 else "занижена"
-        calc = (f"{num(q)} {unit} × {num(p)} ₽ = {rub(expected)}. "
-                f"В строке указано {rub(a)} → сумма {direction} на {rub(abs(diff))}.")
+        unit = it.get("unit") or "unit"
+        direction = "overstated" if diff > 0 else "understated"
+        calc = (f"{num(q)} {unit} x {num(p)} RUB/unit = {rub(expected)}. "
+                f"The line says {rub(a)} - the amount is {direction} by {rub(abs(diff))}.")
         flags.append(_flag(
             "red", "arithmetic",
-            f"Строка {line}: арифметика — {rub(abs(diff))}",
+            f"Line {line}: arithmetic error - {rub(abs(diff))}",
             label, line, it.get("raw"), calc,
             amount=max(diff, 0), confidence=99,
-            question=(f"В строке {line} («{it.get('name')}») получилось {rub(expected)}, "
-                      f"а в смете {rub(a)}. Подскажите, пожалуйста, откуда разница в {rub(abs(diff))}?"),
-            message=(f"{_greeting()} В строке {line} «{it.get('name')}»: {num(q)} {unit} × {num(p)} ₽ = "
-                     f"{rub(expected)}, а указано {rub(a)}. Похоже на опечатку на {rub(abs(diff))}. "
-                     f"Можете, пожалуйста, проверить и прислать поправленную смету?"),
+            question=(f"In line {line} ('{it.get('name')}') we get {rub(expected)}, "
+                      f"but the estimate says {rub(a)}. Where does the {rub(abs(diff))} difference come from?"),
+            message=(f"{_greeting()} In line {line} '{it.get('name')}': {num(q)} {unit} x {num(p)} RUB "
+                     f"= {rub(expected)}, but {rub(a)} is shown. This looks like a typo of "
+                     f"{rub(abs(diff))}. Could you please check it and send a corrected estimate?"),
         ))
     return flags
 
@@ -86,21 +96,24 @@ def _totals(est, items, label):
     diff = round(float(declared) - summed, 2)
     if abs(diff) <= 1:
         return []
-    calc = (f"Сумма строк: {rub(summed)}. Итого в смете: {rub(declared)}. "
-            f"Расхождение: {rub(diff)}.")
+    calc = (f"Sum of all lines: {rub(summed)}. Declared total: {rub(declared)}. "
+            f"Difference: {rub(diff)}.")
     return [_flag(
-        "red", "total", f"Итог сметы не сходится — {rub(abs(diff))}",
-        label, "ИТОГО", f"Итого: {rub(declared)}", calc,
+        "red", "total", f"Estimate total does not add up - {rub(abs(diff))}",
+        label, "TOTAL", f"Total: {rub(declared)}", calc,
         amount=max(diff, 0), confidence=99,
-        question=(f"В итоге сметы указано {rub(declared)}, а сумма всех позиций — {rub(summed)}. "
-                  f"Подскажите, пожалуйста, что ещё учтено в {rub(abs(diff))}?"),
-        message=(f"{_greeting()} Сумма позиций по смете — {rub(summed)}, а в графе «Итого» — {rub(declared)}. "
-                 f"Разница {rub(abs(diff))}. Прошу уточнить итог до подписания договора."),
+        question=(f"The declared total is {rub(declared)}, but the lines add up to {rub(summed)}. "
+                  f"What else is included in the {rub(abs(diff))} difference?"),
+        message=(f"{_greeting()} The lines in the estimate add up to {rub(summed)}, but the total says "
+                 f"{rub(declared)}. The difference is {rub(abs(diff))}. Please clarify the total "
+                 f"before we sign the contract."),
     )]
 
 
 def _geometry(est, items, label, geo):
     flags = []
+    if not geo.get("available") or not geo.get("floor_area"):
+        return flags
     for it in items:
         meta = TAGS.get(it.get("tag"), {})
         surface = meta.get("surface")
@@ -108,45 +121,47 @@ def _geometry(est, items, label, geo):
         if not surface or q is None or not is_area(unit):
             continue
         if surface == "walls":
-            cap, expected, cap_name = geo["wall_max"], geo["wall_net"], "3,5 × площадь пола"
+            cap, expected, cap_name = geo["wall_max"], geo["wall_net"], "3.5 x floor area"
         elif surface == "floor":
-            cap, expected, cap_name = geo["floor_max"], geo["floor_expected"], "площадь пола + 25 %"
+            cap, expected, cap_name = geo["floor_max"], geo["floor_expected"], "floor area + 25 %"
         else:
-            cap, expected, cap_name = geo["ceiling_max"], geo["ceiling_expected"], "площадь пола + 20 %"
+            cap, expected, cap_name = geo["ceiling_max"], geo["ceiling_expected"], "floor area + 20 %"
+        if not cap or not expected:
+            continue
 
         if q > cap:
             over = q - cap
             savings = over * (price or 0)
-            calc = (f"Верхний коридор ({cap_name}) = {num(cap)} {unit}. В строке {num(q)} {unit}. "
-                    f"Превышение {num(over)} {unit} × {num(price)} ₽ = {rub(savings)}. "
-                    f"Площадь пола {num(geo['floor_area'])} м², высота {num(geo['height'])} м, "
-                    f"стены: {geo['wall_source']} ({num(geo['wall_gross'])} м²).")
+            calc = (f"Upper corridor ({cap_name}) = {num(cap)} {unit}. The line says {num(q)} {unit}. "
+                    f"Excess {num(over)} {unit} x {num(price)} RUB = {rub(savings)}. "
+                    f"Floor area {num(geo['floor_area'])} m2, height {num(geo['height'])} m, "
+                    f"walls: {geo['wall_source']} ({num(geo['wall_gross'])} m2).")
             flags.append(_flag(
-                "red", "geometry", f"Строка {num(it.get('line'))}: объём не возможен геометрически",
+                "red", "geometry", f"Line {num(it.get('line'))}: quantity is geometrically impossible",
                 label, num(it.get("line")), it.get("raw"), calc,
                 amount=max(savings, 0), confidence=90,
-                question=(f"В строке «{it.get('name')}» указано {num(q)} {unit}. Это больше верхнего коридора "
-                          f"{num(cap)} {unit} для помещения {num(geo['floor_area'])} м². "
-                          f"Пожалуйста, поясните, из чего сложился объём?"),
-                message=(f"{_greeting()} В строке {num(it.get('line'))} «{it.get('name')}» стоит {num(q)} {unit}. "
-                         f"При площади пола {num(geo['floor_area'])} м² и высоте {num(geo['height'])} м "
-                         f"ориентировочная площадь поверхностей — {num(expected)} {unit}, "
-                         f"жёсткий верхний предел — {num(cap)} {unit}. Прошу перепроверить замеры."),
+                question=(f"Line '{it.get('name')}' shows {num(q)} {unit}. That is above the upper "
+                          f"corridor of {num(cap)} {unit} for {num(geo['floor_area'])} m2. "
+                          f"How was this quantity measured?"),
+                message=(f"{_greeting()} Line {num(it.get('line'))} '{it.get('name')}' shows "
+                         f"{num(q)} {unit}. For {num(geo['floor_area'])} m2 and {num(geo['height'])} m "
+                         f"ceiling height, the expected surface is about {num(expected)} {unit} and the "
+                         f"hard upper limit is {num(cap)} {unit}. Please re-check the measurements."),
                 extra={"max_allowed": cap, "expected": expected},
             ))
         elif q > expected * 1.4:
-            calc = (f"Ожидаемый объём ≈ {num(expected)} {unit} (с учётом проёмов), "
-                    f"в смете {num(q)} {unit} — больше на {pct((q / expected - 1) * 100)}. "
-                    f"Жёсткий предел {num(cap)} {unit} не превышен, поэтому переплата не доказана.")
+            calc = (f"Expected quantity about {num(expected)} {unit} (openings deducted); "
+                    f"the estimate has {num(q)} {unit} - {pct((q / expected - 1) * 100)} more. "
+                    f"The hard limit of {num(cap)} {unit} is not exceeded, so overpayment is not proven.")
             flags.append(_flag(
-                "yellow", "volume", f"Строка {num(it.get('line'))}: объём выше ориентира",
+                "yellow", "volume", f"Line {num(it.get('line'))}: quantity above the guideline",
                 label, num(it.get("line")), it.get("raw"), calc,
                 confidence=72,
-                question=(f"Подскажите, пожалуйста, как считался объём {num(q)} {unit} в строке "
-                          f"«{it.get('name')}»? Ориентир по вашим размерам — около {num(expected)} {unit}."),
-                message=(f"{_greeting()} По указанным размерам ориентир для «{it.get('name')}» — "
-                         f"около {num(expected)} {unit}, а в смете {num(q)} {unit}. "
-                         f"Пожалуйста, уточните расчёт, чтобы я понимал замеры."),
+                question=(f"How was the quantity of {num(q)} {unit} in '{it.get('name')}' calculated? "
+                          f"The guideline for your dimensions is about {num(expected)} {unit}."),
+                message=(f"{_greeting()} For '{it.get('name')}' the guideline is about {num(expected)} {unit}, "
+                         f"while the estimate says {num(q)} {unit}. Please explain the calculation "
+                         f"so I can understand the measurements."),
                 extra={"expected": expected},
             ))
     return flags
@@ -154,6 +169,8 @@ def _geometry(est, items, label, geo):
 
 def _consumption(est, items, label, geo):
     flags = []
+    if not geo.get("available") or not geo.get("floor_area"):
+        return flags
     for it in items:
         meta = TAGS.get(it.get("tag"), {})
         cons = meta.get("consumption")
@@ -167,24 +184,26 @@ def _consumption(est, items, label, geo):
             area = geo["ceiling_expected"]
         else:
             area = geo["wall_net"]
+        if not area:
+            continue
         rate = float(cons["rate"])
         required = round(area * rate * 1.1, 1)
         ratio = q / required if required else 0
         if ratio < 1.5:
             continue
-        calc = (f"Норма: {num(rate)} {cons['unit']} × {num(area)} м² × 1,1 запас = {num(required)} {it.get('unit') or cons['unit']}. "
-                f"В смете {num(q)} {it.get('unit') or cons['unit']} — в {ratio:.1f} раза больше. "
-                f"Норма укрупнённая ({cons['note']}), поэтому это риск, а не доказанная переплата.")
+        unit = it.get("unit") or cons["unit"]
+        calc = (f"Rate: {num(rate)} {cons['unit']} x {num(area)} m2 x 1.1 allowance = "
+                f"{num(required)} {unit}. The estimate has {num(q)} {unit} - {ratio:.1f}x more. "
+                f"The rate is broad, so this is a question, not proven overpayment.")
         flags.append(_flag(
-            "yellow", "consumption", f"Строка {num(it.get('line'))}: расход материала выше нормы",
+            "yellow", "consumption", f"Line {num(it.get('line'))}: material use above the guideline",
             label, num(it.get("line")), it.get("raw"), calc,
             confidence=68,
-            question=(f"В смете {num(q)} {it.get('unit') or cons['unit']} материала «{it.get('name')}». "
-                      f"По укрупнённой норме выходит около {num(required)}. Уточните, пожалуйста, "
-                      f"сколько слоёв и какой расход вы закладывали?"),
-            message=(f"{_greeting()} В строке {num(it.get('line'))} «{it.get('name')}» указано {num(q)} "
-                     f"{it.get('unit') or cons['unit']}. По укрупнённой норме ({cons['note']}) "
-                     f"для ваших размеров нужно около {num(required)}. Подскажите, из чего сложился расход?"),
+            question=(f"The estimate lists {num(q)} {unit} of '{it.get('name')}'. A broad guideline gives "
+                      f"about {num(required)} {unit}. How many coats and what rate did you use?"),
+            message=(f"{_greeting()} Line {num(it.get('line'))} '{it.get('name')}' shows {num(q)} {unit}. "
+                     f"A broad guideline ({cons['note']}) gives about {num(required)} {unit} for these "
+                     f"dimensions. Please explain how the quantity was calculated."),
             extra={"required": required, "ratio": round(ratio, 2)},
         ))
     return flags
@@ -199,16 +218,17 @@ def _duplicates(est, items, label):
         overlap = tags.intersection(contents)
         if not overlap:
             continue
-        names = ", ".join(f"«{tag_label(t)}»" for t in sorted(overlap))
-        calc = (f"В смете одновременно есть пакет «{tag_label(package)}» и отдельные работы: {names}. "
-                f"В разных бригадах состав пакета отличается — это вопрос, а не доказанный дубль.")
+        names = ", ".join(f"'{tag_label(t)}'" for t in sorted(overlap))
+        calc = (f"The estimate contains both the package '{tag_label(package)}' and separate items: "
+                f"{names}. Package contents vary between contractors, so this is a question, "
+                f"not a proven duplicate.")
         flags.append(_flag(
-            "yellow", "duplicate", f"Возможное дублирование: «{tag_label(package)}»",
+            "yellow", "duplicate", f"Possible duplicate: '{tag_label(package)}'",
             label, "—", "", calc, confidence=64,
-            question=(f"Уточните, пожалуйста, входит ли {names} в состав «{tag_label(package)}»? "
-                      f"Чтобы не оплатить одну и ту же работу дважды."),
-            message=(f"{_greeting()} В смете есть «{tag_label(package)}» и отдельные строки {names}. "
-                     f"Подскажите, пожалуйста, эти работы уже включены в пакет или оплачиваются отдельно?"),
+            question=(f"Please confirm whether {names} are included in '{tag_label(package)}' "
+                      f"so that the same work is not paid twice."),
+            message=(f"{_greeting()} The estimate has '{tag_label(package)}' and separate lines {names}. "
+                     f"Are those works already part of the package, or are they charged separately?"),
             extra={"package": package, "overlap": sorted(overlap)},
         ))
     return flags
@@ -220,89 +240,323 @@ def _coefficients(est, items, label):
         coef = it.get("coefficient")
         if not coef:
             continue
-        calc = (f"В строке найден коэффициент ×{num(coef)}. Если запас уже включён в объём "
-                f"{num(it.get('qty'))} {it.get('unit') or ''}, может получиться двойной учёт.")
+        calc = (f"A coefficient x{num(coef)} was found. If the allowance is already included in the "
+                f"quantity {num(it.get('qty'))} {it.get('unit') or ''}, the same reserve may be counted twice.")
         flags.append(_flag(
-            "yellow", "coefficient", f"Строка {num(it.get('line'))}: скрытый коэффициент ×{num(coef)}",
+            "yellow", "coefficient", f"Line {num(it.get('line'))}: hidden coefficient x{num(coef)}",
             label, num(it.get("line")), it.get("raw"), calc, confidence=60,
-            question=f"Поясните, пожалуйста, коэффициент ×{num(coef)} в строке «{it.get('name')}» — он уже учтён в объёме?",
-            message=(f"{_greeting()} В строке {num(it.get('line'))} указан коэффициент ×{num(coef)}. "
-                     f"Подскажите, пожалуйста, он применяется к объёму или к цене и не дублируется ли запас?"),
+            question=f"Please explain the coefficient x{num(coef)} in '{it.get('name')}' - is it already in the quantity?",
+            message=(f"{_greeting()} Line {num(it.get('line'))} shows a coefficient x{num(coef)}. "
+                     f"Does it apply to the quantity or the price, and is the reserve counted twice?"),
         ))
     return flags
 
 
+_MISSING_LABELS = [
+    ("name", "name", "identify the work"),
+    ("unit", "unit of measure", "compare prices per unit"),
+    ("qty", "quantity", "verify quantities and totals"),
+    ("unit_price", "unit price", "compare prices between estimates"),
+    ("amount", "line amount", "verify the arithmetic and total"),
+]
+_MISSING_CODES = {"unit_price": "price"}
+
+
+def _data_quality(est, label):
+    """Observable gaps in the source table. Reported explicitly, never invented."""
+    flags = []
+    for it in est.get("items", []):
+        missing = [human for key, human, _ in _MISSING_LABELS
+                   if it.get(key) is None or it.get(key) == ""]
+        if not missing:
+            continue
+        first = next(key for key, _, _ in _MISSING_LABELS
+                     if it.get(key) is None or it.get(key) == "")
+        impacts = [impact for key, _, impact in _MISSING_LABELS if key in missing]
+        line = num(it.get("line"))
+        calc = (f"Line {line} has no {', '.join(missing)}. This is a gap in the source document, "
+                f"not proof of overpayment. Without it we cannot {', '.join(impacts)}.")
+        if it.get("qty") is not None and it.get("unit_price") is not None and it.get("amount") is None:
+            expected = round(it["qty"] * it["unit_price"], 2)
+            calc += f" From the given quantity and price the amount would be {rub(expected)}, but the cell is empty."
+        flags.append(_flag(
+            "yellow", f"missing_{_MISSING_CODES.get(first, first)}",
+            f"Line {line}: missing {', '.join(missing)}",
+            label, line, it.get("raw"), calc, confidence=96,
+            question=(f"Line {line} ('{it.get('name') or 'unnamed item'}') has no "
+                      f"{', '.join(missing)}. Could you please send the completed line?"),
+            message=(f"{_greeting()} Line {line} '{it.get('name') or 'unnamed item'}' has no "
+                     f"{', '.join(missing)} in the estimate. Without this value the line cannot be "
+                     f"verified or compared. Please send a completed version."),
+            extra={"fields": missing, "line": it.get("line")},
+        ))
+    return flags
+
+
+def _slug(text):
+    s = str(text or "").lower()
+    s = re.sub(r"[^a-z0-9а-яё]+", " ", s)
+    return " ".join(w for w in s.split() if len(w) > 2 and w not in _STOP_WORDS)
+
+
+def _groups(est):
+    """Group lines by work meaning and comparable unit, not by row position.
+
+    Several lines for the same work in one estimate become one group, so a
+    turnkey package can be compared with a split table of the same works.
+    """
+    groups = []
+    for it in est.get("items", []):
+        tag = it.get("tag") or "other"
+        unit = it.get("unit") or ""
+        label = tag_label(tag) if tag != "other" else (it.get("name") or "Unclassified item")
+        names = [str(it.get("name") or label)]
+        candidate = None
+        for group in groups:
+            same_tag = group["tags"] == {tag} and tag != "other"
+            same_name = tag == "other" and group["names"] and \
+                difflib.SequenceMatcher(None, _slug(names[0]), _slug(group["names"][0])).ratio() >= 0.7
+            if (same_tag or same_name) and units_compatible(group["unit"], unit):
+                candidate = group
+                break
+        if candidate is None:
+            candidate = {"tags": set(), "names": [], "items": [], "unit": unit,
+                         "label": label, "qty": None, "amount": 0.0, "price": None}
+            groups.append(candidate)
+        candidate["tags"].add(tag)
+        candidate["names"].extend(names)
+        candidate["items"].append(it)
+        if not candidate["unit"] and unit:
+            candidate["unit"] = unit
+        if it.get("amount") is not None:
+            candidate["amount"] += float(it["amount"])
+
+    for group in groups:
+        qtys = [float(i["qty"]) for i in group["items"] if i.get("qty") is not None
+                and units_compatible(i.get("unit"), group["unit"])]
+        group["qty"] = round(sum(qtys), 2) if qtys else None
+        priced = [(float(i["qty"]), float(i["unit_price"])) for i in group["items"]
+                  if i.get("qty") and i.get("unit_price")]
+        if priced:
+            weight = sum(q for q, _ in priced)
+            group["price"] = round(sum(q * p for q, p in priced) / weight, 2) if weight else None
+        else:
+            single = [float(i["unit_price"]) for i in group["items"] if i.get("unit_price")]
+            group["price"] = round(median(single), 2) if single else None
+        group["tags"] = sorted(group["tags"])
+        group["lines"] = [num(i.get("line")) for i in group["items"]]
+    return groups
+
+
+def _score_groups(a, b):
+    if a["tags"] and b["tags"] and set(a["tags"]) & set(b["tags"]) and "other" not in set(a["tags"]) | set(b["tags"]):
+        return 1.0
+    texts_a = [a["label"]] + a["names"]
+    texts_b = [b["label"]] + b["names"]
+    text_score = max(difflib.SequenceMatcher(None, _slug(x), _slug(y)).ratio()
+                     for x in texts_a for y in texts_b)
+    ta, tb = set(a["tags"]), set(b["tags"])
+    for x, y in ((ta, tb), (tb, ta)):
+        for tag in x:
+            # A package and its component may match only when their names are
+            # also similar. A lone sub-item must never be matched to a package
+            # just because it appears somewhere in that package.
+            if tag in PACKAGES and any(other in PACKAGES[tag] for other in y):
+                return max(text_score, 0.72) if text_score >= 0.45 else 0.0
+    return text_score
+
+
+def _combine_groups(groups, label, tags):
+    """Build one synthetic group from several split lines."""
+    combined = {"tags": sorted(set(tags)), "names": [label], "items": [],
+                "unit": None, "label": label, "qty": None, "amount": 0.0, "price": None}
+    for group in groups:
+        combined["items"].extend(group["items"])
+        combined["names"].extend(group["names"])
+        combined["amount"] += group["amount"]
+        if not combined["unit"] and group["unit"]:
+            combined["unit"] = group["unit"]
+    qtys = [float(i["qty"]) for i in combined["items"]
+            if i.get("qty") is not None and units_compatible(i.get("unit"), combined["unit"])]
+    combined["qty"] = round(sum(qtys), 2) if qtys else None
+    priced = [(float(i["qty"]), float(i["unit_price"])) for i in combined["items"]
+              if i.get("qty") and i.get("unit_price")]
+    if priced:
+        weight = sum(q for q, _ in priced)
+        combined["price"] = round(sum(q * p for q, p in priced) / weight, 2) if weight else None
+    combined["lines"] = [num(i.get("line")) for i in combined["items"]]
+    return combined
+
+
+def _expand_packages(groups, other_groups):
+    """Compare a turnkey package with all its split lines on the other side."""
+    remaining = list(other_groups)
+    replacements = []
+    for group in groups:
+        for package in group["tags"]:
+            if package not in PACKAGES:
+                continue
+            target_tags = set(PACKAGES[package]) | {package}
+            components = [g for g in remaining if set(g["tags"]) & target_tags]
+            # One line versus one line needs no expansion. Only a split
+            # representation (several related lines) is combined.
+            if len(components) <= 1:
+                continue
+            combined = _combine_groups(components, group["label"],
+                                       [package] + group["tags"] + [t for g in components for t in g["tags"]])
+            for component in components:
+                remaining.remove(component)
+            replacements.append(combined)
+            break
+    return remaining + replacements
+
+
+def _match_groups(a_groups, b_groups):
+    pairs = []
+    for ia, ga in enumerate(a_groups):
+        for ib, gb in enumerate(b_groups):
+            score = _score_groups(ga, gb)
+            if score >= 0.58:
+                pairs.append((score, ia, ib, ga, gb))
+    pairs.sort(key=lambda p: -p[0])
+    used_a, used_b, matched = set(), set(), []
+    for score, ia, ib, ga, gb in pairs:
+        if ia in used_a or ib in used_b:
+            continue
+        used_a.add(ia)
+        used_b.add(ib)
+        matched.append((ga, gb, score))
+    return matched, [g for i, g in enumerate(a_groups) if i not in used_a], \
+        [g for i, g in enumerate(b_groups) if i not in used_b]
+
+
+def _group_line(ga, gb):
+    if len(ga["items"]) > 1 or len(gb["items"]) > 1:
+        return ("Work matched by meaning across different table structures: "
+                f"estimate A lines {', '.join(ga['lines'])} -> estimate B lines {', '.join(gb['lines'])}. "
+                "Lines were grouped by work type and unit before comparing.")
+    return f"Matched work: '{ga['label']}' (A line {', '.join(ga['lines'])}) and '{gb['label']}' (B line {', '.join(gb['lines'])})"
+
+
 def _compare(a, b):
     flags = []
-    items_a = {it.get("tag"): it for it in a.get("items", []) if it.get("tag") and it.get("tag") != "other"}
-    items_b = {it.get("tag"): it for it in b.get("items", []) if it.get("tag") and it.get("tag") != "other"}
+    a_groups, b_groups = _groups(a), _groups(b)
+    # A row "wall finishing package" versus three separate wall works is the
+    # classic "different table" case: combine the split side first.
+    b_for_match = _expand_packages(a_groups, b_groups)
+    a_for_match = _expand_packages(b_groups, a_groups)
+    matched, only_a, only_b = _match_groups(a_for_match, b_for_match)
 
-    for tag in sorted(set(items_a) & set(items_b)):
-        ia, ib = items_a[tag], items_b[tag]
-        pa, pb = ia.get("unit_price"), ib.get("unit_price")
-        qa, qb = ia.get("qty"), ib.get("qty")
-        unit = ia.get("unit") or ib.get("unit") or "ед."
+    for ga, gb, score in matched:
+        intro = _group_line(ga, gb)
+        unit = ga["unit"] or gb["unit"] or "unit"
+        comparable = units_compatible(ga["unit"], gb["unit"])
+        price_flag = qty_flag = False
+        # A turnkey package price is not comparable with the sum of separate
+        # work rates: the scope is different, so only grouped totals are used.
+        package_match = any(t in PACKAGES for t in ga["tags"] + gb["tags"]) and \
+            (len(ga["items"]) > 1 or len(gb["items"]) > 1)
 
-        if pa and pb and pa > 0 and norm_unit(ia.get("unit")) == norm_unit(ib.get("unit")):
-            change = (pb - pa) / pa * 100
-            if abs(change) >= 25:
-                delta = (pb - pa) * (qa or 0)
-                calc = (f"Смета А: {num(pa)} ₽/{unit}, смета Б: {num(pb)} ₽/{unit}. "
-                        f"Разница {pct(change)} ({rub(pb - pa)} за единицу) × {num(qa)} {unit} = {rub(delta)}. "
-                        f"Это факт различия, причина не установлена.")
+        if package_match:
+            pass
+        elif not comparable:
+            calc = (f"{intro} Units differ: A uses '{ga['unit'] or 'not stated'}', "
+                    f"B uses '{gb['unit'] or 'not stated'}'. Prices cannot be compared directly.")
+            flags.append(_flag(
+                "yellow", "unit_mismatch", f"'{ga['label']}': units are not comparable",
+                "A vs B", ", ".join(ga["lines"]), ga["items"][0].get("raw"), calc,
+                confidence=88,
+                question=f"Please confirm the unit for '{ga['label']}': the estimates use different units.",
+                message=(f"{_greeting()} For '{ga['label']}' one estimate uses '{ga['unit']}' and the other "
+                         f"'{gb['unit']}'. Please confirm the unit so I can compare the prices correctly."),
+                extra={"unit_a": ga["unit"], "unit_b": gb["unit"]},
+            ))
+        else:
+            pa, pb = ga["price"], gb["price"]
+            if pa and pb and pa > 0:
+                change = (pb - pa) / pa * 100
+                if abs(change) >= 25:
+                    qa = ga["qty"] or 0
+                    delta = (pb - pa) * qa
+                    calc = (f"{intro} Unit price: A {num(pa)} RUB/{unit}, B {num(pb)} RUB/{unit} "
+                            f"({pct(change)}, {rub(pb - pa)} per unit) x {num(qa)} {unit} = {rub(delta)}. "
+                            f"This is a proven difference, not a proven overpayment.")
+                    flags.append(_flag(
+                        "fact", "price_diff", f"Price '{ga['label']}': {pct(change)}",
+                        "A vs B", ", ".join(ga["lines"]), ga["items"][0].get("raw"), calc,
+                        amount=abs(delta), confidence=96,
+                        question=(f"For '{ga['label']}' one estimate says {num(pa)} RUB/{unit} and the "
+                                  f"other {num(pb)} RUB/{unit}. What changed in the scope?"),
+                        message=(f"{_greeting()} For '{ga['label']}' the unit price is {num(pa)} RUB/{unit} "
+                                 f"in the first estimate and {num(pb)} RUB/{unit} in the second ({pct(change)}). "
+                                 f"Please explain what changed in the work or materials."),
+                        extra={"tag": ga["tags"][0] if ga["tags"] else "", "delta": round(delta, 2)},
+                    ))
+                    price_flag = True
+
+            qa, qb = ga["qty"], gb["qty"]
+            if qa and qb and qa > 0:
+                change = (qb - qa) / qa * 100
+                if abs(change) >= 30:
+                    delta = (qb - qa) * (pb or pa or 0)
+                    calc = (f"{intro} Quantity: A {num(qa)} {unit}, B {num(qb)} {unit} ({pct(change)}). "
+                            f"At {num(pb or pa)} RUB/{unit} the difference is {rub(delta)}. "
+                            f"Dimensions were not changed by us, so the reason needs confirmation.")
+                    flags.append(_flag(
+                        "fact", "qty_diff", f"Quantity '{ga['label']}': changed by {pct(change)}",
+                        "A vs B", ", ".join(ga["lines"]), ga["items"][0].get("raw"), calc,
+                        amount=abs(delta), confidence=93,
+                        question=(f"Quantity for '{ga['label']}' changed from {num(qa)} to {num(qb)} {unit}. Why?"),
+                        message=(f"{_greeting()} Quantity for '{ga['label']}' is {num(qa)} {unit} in one "
+                                 f"estimate and {num(qb)} {unit} in the other. I did not change the room "
+                                 f"dimensions - please explain the recalculation."),
+                        extra={"tag": ga["tags"][0] if ga["tags"] else "", "delta": round(delta, 2)},
+                    ))
+                    qty_flag = True
+
+        ta, tb = ga["amount"], gb["amount"]
+        if ta and tb and abs(tb - ta) >= max(1000, 0.12 * max(ta, tb)):
+            regrouped = package_match or len(ga["items"]) != len(gb["items"])
+            if regrouped or not (price_flag or qty_flag):
+                delta = tb - ta
+                calc = (f"{intro} Line total: A {rub(ta)}, B {rub(tb)} - {rub(delta)} "
+                        f"({pct(delta / ta * 100)}). The layout of the two estimates differs, so the "
+                        f"grouped totals are compared instead of identical row numbers.")
                 flags.append(_flag(
-                    "fact", "price_diff", f"Цена «{tag_label(tag)}»: {pct(change)}",
-                    "A vs Б", ia.get("line"), ia.get("raw"), calc,
-                    amount=abs(delta), confidence=96,
-                    question=(f"В одной смете «{tag_label(tag)}» — {num(pa)} ₽/{unit}, в другой — {num(pb)} ₽/{unit}. "
-                              f"Поясните, пожалуйста, чем обусловлена разница?"),
-                    message=(f"{_greeting()} По «{tag_label(tag)}» в первой смете {num(pa)} ₽/{unit}, "
-                             f"в пересчитанной {num(pb)} ₽/{unit} ({pct(change)}). "
-                             f"Пожалуйста, уточните, что изменилось в составе работ?"),
-                    extra={"tag": tag, "delta": round(delta, 2)},
+                    "fact", "group_total_diff", f"Line total '{ga['label']}': {rub(abs(delta))}",
+                    "A vs B", ", ".join(ga["lines"]), ga["items"][0].get("raw"), calc,
+                    amount=abs(delta), confidence=90,
+                    question=f"For '{ga['label']}' the grouped total changed by {rub(abs(delta))}. What was recalculated?",
+                    message=(f"{_greeting()} For '{ga['label']}' the first estimate totals {rub(ta)} and the "
+                             f"second {rub(tb)}. The tables are structured differently, so please explain "
+                             f"how the {rub(abs(delta))} difference was calculated."),
+                    extra={"delta": round(delta, 2)},
                 ))
 
-        if qa and qb and qa > 0 and norm_unit(ia.get("unit")) == norm_unit(ib.get("unit")):
-            change = (qb - qa) / qa * 100
-            if abs(change) >= 30:
-                delta = (qb - qa) * (pb or pa or 0)
-                calc = (f"Объём «{tag_label(tag)}»: А — {num(qa)} {unit}, Б — {num(qb)} {unit} "
-                        f"({pct(change)}). При цене {num(pb or pa)} ₽/{unit} разница {rub(delta)}. "
-                        f"Параметры объекта одинаковые — причина изменения объёма требует подтверждения.")
-                flags.append(_flag(
-                    "fact", "qty_diff", f"Объём «{tag_label(tag)}» изменился на {pct(change)}",
-                    "A vs Б", ia.get("line"), ia.get("raw"), calc,
-                    amount=abs(delta), confidence=93,
-                    question=f"Объём «{tag_label(tag)}» вырос/уменьшился с {num(qa)} до {num(qb)} {unit}. Почему?",
-                    message=(f"{_greeting()} По «{tag_label(tag)}» объём в двух сметах отличается: "
-                             f"{num(qa)} и {num(qb)} {unit}. Параметры комнаты я не менял — "
-                             f"пожалуйста, поясните пересчёт."),
-                    extra={"tag": tag, "delta": round(delta, 2)},
-                ))
-
-    only_b = sorted(set(items_b) - set(items_a))
-    only_a = sorted(set(items_a) - set(items_b))
-    for tag in only_b:
-        it = items_b[tag]
-        calc = (f"Позиция «{tag_label(tag)}» есть только во второй смете: {num(it.get('qty'))} "
-                f"{it.get('unit') or ''} × {num(it.get('unit_price'))} ₽ = {rub(it.get('amount') or 0)}.")
+    for group in only_b:
+        it = group["items"][0]
+        calc = (f"'{group['label']}' appears only in estimate B (lines {', '.join(group['lines'])}): "
+                f"{num(group['qty'])} {group['unit']} x {num(group['price'])} RUB = "
+                f"{rub(group['amount'])}. It may be a renamed or regrouped line, so please clarify.")
         flags.append(_flag(
-            "yellow", "new_item", f"Новая позиция: «{tag_label(tag)}»",
-            "Б", it.get("line"), it.get("raw"), calc, confidence=70,
-            question=f"В новой смете появилась позиция «{tag_label(tag)}». Что именно она включает?",
-            message=(f"{_greeting()} Во второй смете появилась строка «{tag_label(tag)}». "
-                     f"Пожалуйста, уточните, это новая работа или переформулировка старой?"),
+            "yellow", "new_item", f"New line: '{group['label']}'",
+            "B", ", ".join(group["lines"]), it.get("raw"), calc, confidence=70,
+            question=f"Estimate B has '{group['label']}'. Is this new work or a different name for an existing line?",
+            message=(f"{_greeting()} The second estimate has '{group['label']}'. Please confirm whether "
+                     f"this is new work or a renamed line from the first estimate."),
         ))
-    for tag in only_a:
-        it = items_a[tag]
-        calc = (f"Позиция «{tag_label(tag)}» была в первой смете, но исчезла во второй "
-                f"({rub(it.get('amount') or 0)}). Проверьте, не перенесена ли она в другую строку.")
+
+    for group in only_a:
+        it = group["items"][0]
+        calc = (f"'{group['label']}' was in estimate A (lines {', '.join(group['lines'])}, "
+                f"{rub(group['amount'])}) but no matching line was found in B. It may have been "
+                f"renamed or included in another item.")
         flags.append(_flag(
-            "yellow", "missing_item", f"Позиция исчезла: «{tag_label(tag)}»",
-            "А", it.get("line"), it.get("raw"), calc, confidence=66,
-            question=f"Строка «{tag_label(tag)}» пропала из новой сметы. Она включена в другую работу?",
-            message=(f"{_greeting()} В первой смете была позиция «{tag_label(tag)}», во второй я её не вижу. "
-                     f"Подскажите, она включена в состав другой работы?"),
+            "yellow", "missing_item", f"Line disappeared: '{group['label']}'",
+            "A", ", ".join(group["lines"]), it.get("raw"), calc, confidence=66,
+            question=f"'{group['label']}' is missing from the second estimate. Is it included elsewhere?",
+            message=(f"{_greeting()} The first estimate had '{group['label']}', but I could not find a "
+                     f"matching line in the second one. Is it included in another item?"),
         ))
 
     ta, tb = a.get("declared_total"), b.get("declared_total")
@@ -310,20 +564,19 @@ def _compare(a, b):
         delta = float(tb) - float(ta)
         if abs(delta) >= 1000:
             change = delta / float(ta) * 100
-            calc = (f"Итого: смета А — {rub(ta)}, смета Б — {rub(tb)}. "
-                    f"Разница {rub(delta)} ({pct(change)}). Факт различия, а не доказанная экономия.")
+            calc = (f"Declared totals: A {rub(ta)}, B {rub(tb)}. Difference {rub(delta)} ({pct(change)}). "
+                    f"This is a fact of difference, not proven savings.")
             flags.append(_flag(
-                "fact", "total_diff", f"Итого отличается на {rub(abs(delta))}",
-                "A vs Б", "ИТОГО", "", calc, amount=abs(delta), confidence=97,
-                question=f"Итог двух смет отличается на {rub(abs(delta))}. Что именно пересчитано?",
-                message=(f"{_greeting()} Итог первой сметы — {rub(ta)}, второй — {rub(tb)}. "
-                         f"Пожалуйста, приложите пояснение к пересчёту на {rub(abs(delta))}."),
+                "fact", "total_diff", f"Estimate total differs by {rub(abs(delta))}",
+                "A vs B", "TOTAL", "", calc, amount=abs(delta), confidence=97,
+                question=f"The declared totals differ by {rub(abs(delta))}. What exactly was recalculated?",
+                message=(f"{_greeting()} The first total is {rub(ta)} and the second is {rub(tb)}. "
+                         f"Please attach an explanation of the {rub(abs(delta))} recalculation."),
             ))
     return flags
 
 
 def _merge_duplicates(flags):
-    """Один и тот же вопрос по пакету в двух сметах — одна карточка, а не две."""
     merged = []
     seen = {}
     for f in flags:
@@ -339,48 +592,73 @@ def _merge_duplicates(flags):
     return merged
 
 
-def _confidence(a, b, params, warnings, geo):
+def _confidence(a, b, params, warnings, geo, missing_count):
     score = 62
     factors = []
     if a.get("source") in ("llm", "vision"):
         score += 14
-        factors.append("+14 — смета A распознана нейросетью")
+        factors.append("+14 - estimate A parsed by AI")
     else:
         score -= 6
-        factors.append("−6 — смета A распознана локальным парсером")
+        factors.append("-6 - estimate A parsed by the local parser")
     if b:
         if b.get("source") in ("llm", "vision"):
             score += 10
-            factors.append("+10 — смета B распознана нейросетью")
+            factors.append("+10 - estimate B parsed by AI")
         else:
             score -= 5
-            factors.append("−5 — смета B распознана локальным парсером")
+            factors.append("-5 - estimate B parsed by the local parser")
     else:
         score += 2
-        factors.append("+2 — сравнивать было не с чем, меньше источников ошибки")
+        factors.append("+2 - only one estimate, fewer sources of error")
     if params.get("wall_area") or params.get("perimeter"):
         score += 10
-        factors.append("+10 — заданы точные размеры стен")
+        factors.append("+10 - exact wall dimensions supplied")
+    elif geo.get("available") and not geo.get("area_estimated"):
+        score += 5
+        factors.append("+5 - floor area known")
+    elif geo.get("available"):
+        score += 3
+        factors.append("+3 - dimensions recovered from the estimate")
     else:
-        score -= 5
-        factors.append("−5 — площадь стен оценена по площади пола")
+        score -= 10
+        factors.append("-10 - object dimensions were not found; geometry checks are limited")
     if warnings:
-        score -= 12
-        factors.append("−12 — были сбои при загрузке/парсинге")
+        score -= 8
+        factors.append("-8 - there were loading/parsing notices")
+    if missing_count:
+        penalty = min(18, 6 + 3 * missing_count)
+        score -= penalty
+        factors.append(f"-{penalty} - {missing_count} incomplete line(s) in the source")
     score = max(35, min(98, score))
     return {"score": score, "factors": factors, "geometry": geo}
 
 
-def analyze(a, params, b=None, warnings=None):
-    """Основная точка входа. Возвращает готовый отчёт."""
-    warnings = warnings or []
+def _parameters(params, sources, geo):
+    result = {}
+    for key, value in params.items():
+        source = sources.get(key) or {"source": "not supplied", "evidence": ""}
+        result[key] = {"value": value, "source": source.get("source"),
+                       "evidence": source.get("evidence") or ""}
+    result["geometry"] = geo
+    return result
+
+
+def analyze(a, params, b=None, warnings=None, param_sources=None):
+    """Main entry point. Returns the complete report."""
+    warnings = list(warnings or [])
+    sources = param_sources or {}
     geo = geometry(params)
+    for note in geo.get("notes", []):
+        if note not in warnings:
+            warnings.append(note)
     flags = []
 
-    for label, est in (("A", a), ("Б", b)):
+    for label, est in (("A", a), ("B", b)):
         if not est:
             continue
         items = est.get("items", [])
+        flags += _data_quality(est, label)
         flags += _arithmetic(est, items, label)
         flags += _totals(est, items, label)
         flags += _geometry(est, items, label, geo)
@@ -392,11 +670,14 @@ def analyze(a, params, b=None, warnings=None):
         flags += _compare(a, b)
 
     flags = _merge_duplicates(flags)
+    missing_count = sum(1 for f in flags if f["code"].startswith("missing_"))
 
     order = {"red": 0, "fact": 1, "yellow": 2}
-    flags.sort(key=lambda f: (order[f["category"]], -f["amount"], f["title"]))
-    hidden = max(0, len(flags) - 12)
-    flags = flags[:12]
+    flags.sort(key=lambda f: (order[f["category"]],
+                              0 if f["code"].startswith("missing_") else 1,
+                              -f["amount"], f["title"]))
+    hidden = max(0, len(flags) - FLAG_LIMIT)
+    flags = flags[:FLAG_LIMIT]
     for i, f in enumerate(flags, 1):
         f["id"] = f"f{i}"
 
@@ -406,6 +687,7 @@ def analyze(a, params, b=None, warnings=None):
         "red": sum(1 for f in flags if f["category"] == "red"),
         "fact": sum(1 for f in flags if f["category"] == "fact"),
         "yellow": sum(1 for f in flags if f["category"] == "yellow"),
+        "data_quality": missing_count,
     }
 
     return {
@@ -416,11 +698,12 @@ def analyze(a, params, b=None, warnings=None):
             "hidden": hidden,
             "has_comparison": bool(b),
         },
-        "confidence": _confidence(a, b, params, warnings, geo),
+        "confidence": _confidence(a, b, params, warnings, geo, missing_count),
+        "parameters": _parameters(params, sources, geo),
         "flags": flags,
         "estimates": {
             "A": _public_est(a),
-            **({"Б": _public_est(b)} if b else {}),
+            **({"B": _public_est(b)} if b else {}),
         },
         "warnings": warnings,
     }
@@ -433,9 +716,13 @@ def _public_est(est):
         "source": est.get("source"),
         "parse_confidence": est.get("parse_confidence"),
         "declared_total": est.get("declared_total"),
+        "object_info": est.get("object_info", {}),
+        "layout_notes": est.get("layout_notes", []),
+        "column_mapping": est.get("column_mapping", {}),
         "items": [{
             "line": it.get("line"), "raw": it.get("raw"), "name": it.get("name"),
             "tag": it.get("tag"), "qty": it.get("qty"), "unit": it.get("unit"),
             "unit_price": it.get("unit_price"), "amount": it.get("amount"),
+            "coefficient": it.get("coefficient"), "note": it.get("note", ""),
         } for it in est.get("items", [])],
     }

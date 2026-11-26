@@ -1,129 +1,168 @@
-"""Онтология работ, эвристики геометрии и коридоры нормы.
+"""Work ontology, geometry corridors and unit helpers.
 
-Всё, что здесь посчитано, явно показывается пользователю в отчёте.
-Никаких баз рыночных цен: только математика и геометрические коридоры.
+All values shown to the user are English. Russian keywords remain in the
+recognition lists only, because real contractor estimates may still be Russian.
+There is no invented market-price database: only maths and explicit geometry.
 """
 import math
 import re
 
-AREA_UNITS = {"м2", "м²", "м кв", "кв.м", "кв м", "м2.", "sqm", "м²."}
-LINEAR_UNITS = {"м", "п.м", "пог.м", "м.п.", "пм"}
-MASS_UNITS = {"кг", "кг.", "kg"}
+AREA_UNITS = {"m2", "м2", "м²", "м кв", "кв.м", "кв м", "m²", "sqm", "sq.m", "ft2"}
+LINEAR_UNITS = {"m", "м", "п.м", "пог.м", "м.п.", "пм", "linear m"}
+MASS_UNITS = {"kg", "кг", "kg.", "t", "т"}
 
 # surface: walls / floor / ceiling / None
-# consumption: ориентировочный расход материала на 1 м2 соответствующей поверхности
+# consumption: approximate material use per 1 m2 of the matching surface
 TAGS = {
     "demolition": {
-        "label": "Демонтаж", "keywords": ["демонтаж", "снятие", "разборка", "удаление старой"],
-        "surface": None, "unit": "м2",
+        "label": "Demolition",
+        "keywords": ["demolition", "dismantl", "removal of old", "демонтаж", "снятие", "разборка", "удаление старой"],
+        "surface": None, "unit": "m2",
     },
     "prep.priming": {
-        "label": "Грунтовка поверхностей", "keywords": ["грунтовк", "грунт "],
-        "surface": "walls", "unit": "м2",
+        "label": "Surface priming",
+        "keywords": ["primer", "priming", "грунтовк", "грунт "],
+        "surface": "walls", "unit": "m2",
     },
     "finishing.putty.walls": {
-        "label": "Шпаклевание стен", "keywords": ["шпаклевк", "шпакляк", "шпатлевк", "шпаклюв"],
-        "surface": "walls", "unit": "м2",
+        "label": "Wall plastering / putty",
+        "keywords": ["putty wall", "wall putty", "plaster wall", "spackle wall", "шпаклевк", "шпакляк", "шпатлевк", "шпаклюв"],
+        "surface": "walls", "unit": "m2",
     },
     "finishing.putty.ceiling": {
-        "label": "Шпаклевание потолка", "keywords": ["шпаклевк потол", "шпакляк потол"],
-        "surface": "ceiling", "unit": "м2",
+        "label": "Ceiling plastering / putty",
+        "keywords": ["putty ceiling", "plaster ceiling", "шпаклевк потол", "шпакляк потол"],
+        "surface": "ceiling", "unit": "m2",
     },
     "finishing.paint.walls": {
-        "label": "Покраска стен", "keywords": ["покраск", "окраск", "малярк", "покрасить"],
-        "surface": "walls", "unit": "м2",
+        "label": "Wall painting",
+        "keywords": ["paint wall", "painting wall", "wall painting", "painting walls",
+                     "painted walls", "покраск", "окраск", "малярк", "покрасить"],
+        "surface": "walls", "unit": "m2",
     },
     "finishing.paint.ceiling": {
-        "label": "Покраска потолка", "keywords": ["покраск потол", "белёвк", "беление"],
-        "surface": "ceiling", "unit": "м2",
+        "label": "Ceiling painting",
+        "keywords": ["paint ceiling", "ceiling painting", "whitewashing", "покраск потол", "белёвк", "беление"],
+        "surface": "ceiling", "unit": "m2",
     },
     "finishing.wallpaper": {
-        "label": "Оклейка обоями", "keywords": ["обой", "обои", "оклейк"],
-        "surface": "walls", "unit": "м2",
+        "label": "Wallpaper hanging",
+        "keywords": ["wallpaper", "обой", "обои", "оклейк"],
+        "surface": "walls", "unit": "m2",
     },
     "floor.screed": {
-        "label": "Стяжка пола", "keywords": ["стяжк", "наливн пол", "самовыравнив"],
-        "surface": "floor", "unit": "м2",
+        "label": "Floor screed",
+        "keywords": ["screed", "self-levelling", "self leveling", "стяжк", "наливн пол", "самовыравнив"],
+        "surface": "floor", "unit": "m2",
     },
     "floor.tile": {
-        "label": "Укладка напольной плитки", "keywords": ["плитк пол", "напольн плитк", "укладк плитк пол"],
-        "surface": "floor", "unit": "м2",
+        "label": "Floor tiling",
+        "keywords": ["floor tile", "tiling floor", "floor tiling", "floor tiles",
+                     "плитк пол", "напольн плитк", "укладк плитк пол"],
+        "surface": "floor", "unit": "m2",
     },
     "floor.laminate": {
-        "label": "Настил ламината", "keywords": ["ламинат", " паркет", "линолеум"],
-        "surface": "floor", "unit": "м2",
+        "label": "Laminate / vinyl flooring",
+        "keywords": ["laminate", "parquet", "linoleum", "vinyl floor", "ламинат", " паркет", "линолеум"],
+        "surface": "floor", "unit": "m2",
     },
     "wall.tile": {
-        "label": "Укладка плитки на стены", "keywords": ["плитк стен", "стенов плитк", "облицовк плитк"],
-        "surface": "walls", "unit": "м2",
+        "label": "Wall tiling",
+        "keywords": ["wall tile", "tiling wall", "wall tiles", "плитк стен", "стенов плитк", "облицовк плитк"],
+        "surface": "walls", "unit": "m2",
     },
     "ceiling.drywall": {
-        "label": "Монтаж ГКЛ потолка", "keywords": ["гкл", "гипсокартон", "подвесн потол", "натяжн потол"],
-        "surface": "ceiling", "unit": "м2",
+        "label": "Drywall / suspended ceiling",
+        "keywords": ["drywall", "plasterboard", "suspended ceiling", "stretch ceiling",
+                     "гкл", "гипсокартон", "подвесн потол", "натяжн потол"],
+        "surface": "ceiling", "unit": "m2",
     },
     "electrical.turnkey": {
-        "label": "Электромонтаж под ключ", "keywords": ["электромонтаж под ключ", "электрика под ключ",
-                                                        "электро под ключ", "электрические работы под ключ"],
-        "surface": None, "unit": "компл",
+        "label": "Electrical work, turnkey",
+        "keywords": ["electrical work", "electrical turnkey", "electrical work turnkey",
+                     "electrical works turnkey", "electrician turnkey", "electrics turnkey",
+                     "turnkey electrical",
+                     "электромонтаж под ключ", "электрика под ключ", "электро под ключ"],
+        "surface": None, "unit": "set",
     },
     "electrical.wiring": {
-        "label": "Прокладка кабеля", "keywords": ["прокладк кабел", "кабел", "электропроводк", "проводк"],
-        "surface": None, "unit": "м",
+        "label": "Cable installation",
+        "keywords": ["cable", "wiring", "conduit", "прокладк кабел", "кабел", "электропроводк", "проводк"],
+        "surface": None, "unit": "m",
     },
     "electrical.sockets": {
-        "label": "Установка розеток / выключателей", "keywords": ["розетк", "выключател", "установк розет"],
-        "surface": None, "unit": "шт",
+        "label": "Sockets / switches installation",
+        "keywords": ["socket", "switch", "outlet", "розетк", "выключател", "установк розет"],
+        "surface": None, "unit": "pcs",
     },
     "electrical.lighting": {
-        "label": "Установка светильников", "keywords": ["светильник", "люстр", "подсветк"],
-        "surface": None, "unit": "шт",
+        "label": "Light fixtures installation",
+        "keywords": ["light fixture", "lighting fixture", "lamp", "chandelier",
+                     "светильник", "люстр", "подсветк"],
+        "surface": None, "unit": "pcs",
     },
     "plumbing.turnkey": {
-        "label": "Сантехника под ключ", "keywords": ["сантехник под ключ", "сантехника под ключ",
-                                                     "трубы под ключ", "водоснабжение под ключ"],
-        "surface": None, "unit": "компл",
+        "label": "Plumbing, turnkey",
+        "keywords": ["plumbing turnkey", "plumber turnkey", "water supply turnkey",
+                     "сантехник под ключ", "сантехника под ключ", "трубы под ключ", "водоснабжение под ключ"],
+        "surface": None, "unit": "set",
     },
     "plumbing.pipe": {
-        "label": "Разводка труб", "keywords": ["разводк труб", "трубопровод", "замена труб", "полипропилен"],
-        "surface": None, "unit": "м",
+        "label": "Pipe routing",
+        "keywords": ["pipe routing", "pipework", "water pipe", "polypropylene pipe",
+                     "разводк труб", "трубопровод", "замена труб", "полипропилен"],
+        "surface": None, "unit": "m",
     },
     "plumbing.fixtures": {
-        "label": "Установка сантехприборов", "keywords": ["установк раковин", "унитаз", "душев", "ванн",
-                                                           "смесител", "сантехприбор"],
-        "surface": None, "unit": "шт",
+        "label": "Sanitary fixtures installation",
+        "keywords": ["basin installation", "toilet installation", "shower installation", "bath installation",
+                     "установк раковин", "унитаз", "душев", "ванн", "смесител", "сантехприбор"],
+        "surface": None, "unit": "pcs",
+    },
+    "finish.walls.turnkey": {
+        "label": "Wall finishing package",
+        "keywords": ["walls turnkey", "wall finishing package", "walls package",
+                     "стены под ключ", "отделка стен под ключ"],
+        "surface": "walls", "unit": "m2",
     },
     "material.putty": {
-        "label": "Шпаклевка (материал)", "keywords": ["шпаклевк 25", "шпаклевк гипс", "мешок шпаклев",
-                                                     "шпатлевк 25", "шпаклевка кг", "шпаклевка 25 кг"],
-        "surface": "walls", "unit": "кг",
-        "consumption": {"rate": 2.4, "unit": "кг/м²",
-                        "note": "укрупнённая норма: 2 слоя × 1,2 кг/м²"},
+        "label": "Putty (material)",
+        "keywords": ["putty 25", "gypsum putty", "putty bag", "spackle 25",
+                     "шпаклевк 25", "шпаклевк гипс", "мешок шпаклев", "шпатлевк 25", "шпаклевка 25 кг"],
+        "surface": "walls", "unit": "kg",
+        "consumption": {"rate": 2.4, "unit": "kg/m2",
+                        "note": "broad rate: 2 coats x 1.2 kg/m2"},
     },
     "material.primer": {
-        "label": "Грунтовка (материал)", "keywords": ["грунтовк глуб", "грунтовка кг", "грунтовка л",
-                                                    "грунт-концентрат"],
-        "surface": "walls", "unit": "л",
-        "consumption": {"rate": 0.1, "unit": "л/м²",
-                        "note": "укрупнённая норма: 0,1 л/м² на слой"},
+        "label": "Primer (material)",
+        "keywords": ["primer deep", "primer kg", "primer l", "грунтовк глуб", "грунтовка кг",
+                     "грунтовка л", "грунт-концентрат"],
+        "surface": "walls", "unit": "l",
+        "consumption": {"rate": 0.1, "unit": "l/m2",
+                        "note": "broad rate: 0.1 l/m2 per coat"},
     },
     "material.tile_glue": {
-        "label": "Клей для плитки", "keywords": ["клей для плитк", "плиточный клей", "клей плиточн"],
-        "surface": "floor", "unit": "кг",
-        "consumption": {"rate": 5.0, "unit": "кг/м²",
-                        "note": "укрупнённая норма: 5 кг/м²"},
+        "label": "Tile adhesive",
+        "keywords": ["tile adhesive", "tile glue", "adhesive for tiles",
+                     "клей для плитк", "плиточный клей", "клей плиточн"],
+        "surface": "floor", "unit": "kg",
+        "consumption": {"rate": 5.0, "unit": "kg/m2",
+                        "note": "broad rate: 5 kg/m2"},
     },
     "material.paint": {
-        "label": "Краска (материал)", "keywords": ["краска л", "краска кг", "лаятекс", "акриловая краска"],
-        "surface": "walls", "unit": "л",
-        "consumption": {"rate": 0.24, "unit": "л/м²",
-                        "note": "укрупнённая норма: 2 слоя × 0,12 л/м²"},
+        "label": "Paint (material)",
+        "keywords": ["paint l", "paint kg", "latex paint", "acrylic paint",
+                     "краска л", "краска кг", "лаятекс", "акриловая краска"],
+        "surface": "walls", "unit": "l",
+        "consumption": {"rate": 0.24, "unit": "l/m2",
+                        "note": "broad rate: 2 coats x 0.12 l/m2"},
     },
     "other": {
-        "label": "Прочая работа", "keywords": [], "surface": None, "unit": "",
+        "label": "Other / unclassified", "keywords": [], "surface": None, "unit": "",
     },
 }
 
-# Пакетные работы, в которые обычно входят перечисленные подэтапы.
+# Package work that usually includes the listed sub-items.
 PACKAGES = {
     "electrical.turnkey": ["electrical.wiring", "electrical.sockets", "electrical.lighting"],
     "plumbing.turnkey": ["plumbing.pipe", "plumbing.fixtures"],
@@ -131,13 +170,26 @@ PACKAGES = {
     "finish.walls.turnkey": ["prep.priming", "finishing.putty.walls", "finishing.paint.walls"],
 }
 
+UNIT_CANON = {
+    "м2": "m2", "м²": "m2", "мкв": "m2", "квм": "m2", "кв.м": "m2", "м2.": "m2",
+    "sqm": "m2", "sq.m": "m2", "squaremeter": "m2", "squaremeters": "m2",
+    "м": "m", "пм": "m", "погм": "m", "мп": "m", "linearm": "m", "lm": "m",
+    "шт": "pcs", "шт.": "pcs", "pc": "pcs", "pcs": "pcs", "piece": "pcs", "pieces": "pcs",
+    "ед": "pcs", "ед.": "pcs", "штук": "pcs",
+    "кг": "kg", "кг.": "kg", "kg.": "kg",
+    "т": "t", "тонн": "t",
+    "л": "l", "л.": "l", "литр": "l", "litre": "l", "liter": "l",
+    "компл": "set", "комплект": "set", "set": "set", "компл.": "set",
+    "усл": "service", "услуга": "service",
+}
+
 
 def tag_label(tag):
-    return TAGS.get(tag, {}).get("label", tag or "Неизвестная работа")
+    return TAGS.get(tag, {}).get("label", tag or "Unknown work item")
 
 
 def guess_tag(text):
-    """Эвристический тег для fallback-парсера (без LLM)."""
+    """Heuristic tag for the local fallback parser (no LLM)."""
     if not text:
         return "other"
     s = str(text).lower()
@@ -152,51 +204,97 @@ def guess_tag(text):
 def is_area(unit):
     if not unit:
         return False
-    u = str(unit).lower().strip().replace(" ", "")
-    return u in {x.replace(" ", "") for x in AREA_UNITS} or u.startswith("м2") or u.startswith("м²")
+    return canonical_unit(unit) == "m2"
 
 
 def norm_unit(unit):
+    """Backward-compatible normalisation (still used by the engine)."""
     if not unit:
         return ""
     u = str(unit).lower().strip().replace("²", "2").replace(" ", "")
-    u = re.sub(r"[.\s]+$", "", u)
-    return u
+    return re.sub(r"[.\s]+$", "", u)
+
+
+def canonical_unit(unit):
+    """Map spelling variants (m², sqm, кв.м) to one comparable unit."""
+    u = norm_unit(unit)
+    return UNIT_CANON.get(u, u)
+
+
+def units_compatible(a, b):
+    ca, cb = canonical_unit(a), canonical_unit(b)
+    return not ca or not cb or ca == cb
+
+
+def _positive(value):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number > 0 else None
 
 
 def geometry(params):
-    """Возвращает коридоры нормы, вычисленные из 3–5 параметров пользователя."""
-    area = float(params["floor_area"])
-    height = float(params["ceiling_height"])
-    rooms = params.get("rooms") or None
-    baths = params.get("bathrooms") or None
-    wall_area = params.get("wall_area") or None
-    perimeter = params.get("perimeter") or None
+    """Return comparison corridors. Works even when the user left fields empty."""
+    area = _positive(params.get("floor_area"))
+    height = _positive(params.get("ceiling_height"))
+    wall_area = _positive(params.get("wall_area"))
+    perimeter = _positive(params.get("perimeter"))
+    notes = []
+    area_estimated = False
+    height_assumed = False
+
+    if not area and wall_area and height:
+        area = round(wall_area / (4.9 * height), 1)
+        area_estimated = True
+        notes.append("Floor area was estimated from the wall area in the estimate.")
+    elif not area and perimeter:
+        area = round((perimeter / 4.9) ** 2 / 1.5, 1)
+        area_estimated = True
+        notes.append("Floor area was estimated from the perimeter in the estimate.")
+
+    if not height:
+        height = 2.7
+        height_assumed = True
+        notes.append("Ceiling height 2.7 m was assumed because no height was found; geometry checks are indicative only.")
+
+    if not area:
+        return {
+            "available": False, "floor_area": None, "height": height,
+            "rooms": params.get("rooms"), "bathrooms": params.get("bathrooms"),
+            "wall_gross": None, "wall_net": None, "wall_source": "not available",
+            "wall_max": None, "floor_max": None, "ceiling_max": None,
+            "floor_expected": None, "ceiling_expected": None,
+            "area_estimated": False, "height_assumed": height_assumed, "notes": notes,
+        }
 
     if wall_area:
-        wall_gross = float(wall_area)
-        wall_source = "площадь стен задана пользователем"
+        wall_gross = wall_area
+        wall_source = "wall area supplied"
     elif perimeter:
-        wall_gross = float(perimeter) * height
-        wall_source = "периметр × высота"
+        wall_gross = perimeter * height
+        wall_source = "perimeter x height"
     else:
-        # Прямоугольник с соотношением сторон ~1.5: P ≈ 4·√(1.5·S) ≈ 4.9·√S
+        # Nearly rectangular room: P ~ 4*sqrt(1.5*S) ~ 4.9*sqrt(S)
         wall_gross = 4.9 * math.sqrt(area) * height
-        wall_source = "оценка по площади пола (без плана БТИ)"
+        wall_source = "estimated from floor area (no floor plan supplied)"
 
-    wall_net = wall_gross * 0.85  # вычет проёмов (двери/окна)
+    wall_net = wall_gross * 0.85  # doors and windows deducted
     return {
-        "floor_area": area,
-        "height": height,
-        "rooms": rooms,
-        "bathrooms": baths,
+        "available": True,
+        "floor_area": round(area, 1),
+        "height": round(height, 2),
+        "rooms": params.get("rooms"),
+        "bathrooms": params.get("bathrooms"),
         "wall_gross": round(wall_gross, 1),
         "wall_net": round(wall_net, 1),
         "wall_source": wall_source,
-        # «жёсткий» потолок: даже с перегородками и запасом не более 3.5 × площадь пола
         "wall_max": round(max(3.5 * area, wall_net * 1.25), 1),
         "floor_max": round(area * 1.25, 1),
         "ceiling_max": round(area * 1.20, 1),
         "floor_expected": round(area * 1.10, 1),
         "ceiling_expected": round(area * 1.10, 1),
+        "area_estimated": area_estimated,
+        "height_assumed": height_assumed,
+        "notes": notes,
     }

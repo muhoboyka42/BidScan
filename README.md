@@ -1,62 +1,92 @@
-# «Смета под лупой»
+# BidScan
 
-Веб-прототип проверки строительной сметы. Заказчик вводит 3–5 параметров помещения,
-загружает одну или две сметы (.xlsx / .csv / фото) и получает отчёт с доказанными
-ошибками, вопросами подрядчику и готовыми сообщениями.
+BidScan is a construction-estimate checker. Upload one or two estimates
+(`.xlsx`, `.csv` or a photo) and get a report with proven arithmetic errors,
+differences between estimates, missing data, and ready-to-send messages to the
+contractor. The interface is entirely in English.
 
-## Запуск
+## Run
 
 ```powershell
 cd C:\projects\hakaton
 .\.venv\Scripts\python.exe app.py
 ```
 
-Или двойным кликом по `start_site.bat`. Откройте http://127.0.0.1:5000 и нажмите
-**«Показать на примере»** — загрузятся две синтетические сметы из `samples/`.
+Or double-click `start_site.bat`, then open http://127.0.0.1:5000 and press
+**Try the demo**. The demo loads two synthetic estimates from `samples/`.
+Room dimensions are left empty on purpose: the demo estimates contain them,
+so BidScan recovers the object data from the files themselves.
 
-## Подключённая модель
+## Connected AI model
 
-Используется OpenAI-совместимый шлюз **ARK Cloud**:
-`https://api.ark-labs.cloud/api/v1`, модель **arklabsai/Qwen3.6-35B-A3B**
-(мультимодальная: понимает таблицы и фото). Запасные модели перечислены в `.env`.
+BidScan uses the OpenAI-compatible **ARK Cloud** gateway:
+`https://api.ark-labs.cloud/api/v1`, model **arklabsai/Qwen3.6-35B-A3B**
+(multimodal: reads both tables and photos). Fallback models are listed in `.env`.
 
-Ключ с https://shop.ark-labs.cloud/dashboard лежит в `.env` и не попадает в Git.
+The key from https://shop.ark-labs.cloud/dashboard is stored in `.env` and is
+excluded from Git. The old Groq key returned `401 Invalid API Key`, so it was
+replaced with a working ARK key. To switch providers, only change
+`AI_BASE_URL`, `AI_API_KEY` and the model lists in `.env`.
 
-Старый ключ Groq отдавал `401 Invalid API Key`, поэтому был заменён на рабочий
-ARK-ключ. Если появится рабочий ключ Gemini/Groq — достаточно поменять
-`AI_BASE_URL`, `AI_API_KEY` и список моделей в `.env`, код менять не нужно.
+## How it works (why the figures are trustworthy)
 
-## Как устроено (главное — правдивость)
+1. **AI is a translator only.** The model turns messy rows (including photos)
+   into strict JSON with work tags. It is explicitly forbidden from calculating
+   money or making accusations. It is also told to preserve empty cells and to
+   identify columns by header meaning, not by fixed position.
+2. **Python is the only source of figures.** `engine.py` checks line arithmetic,
+   totals, geometry corridors, material rates, package duplicates, and
+   missing fields.
+3. **Different table layouts can be compared.** Lines are grouped by work
+   meaning and compatible unit, then matched greedily across estimates. A
+   turnkey package can therefore be compared with a table split into separate
+   works. Blank or shifted columns do not shift the values.
+4. **Four states are shown separately:**
+   - *Proven errors* (red) — arithmetic, broken totals, geometric impossibility;
+   - *Estimate differences* (blue) — price, quantity or grouped-total changes,
+     with the cause not assumed;
+   - *Needs clarification* (yellow) — duplicates, unusual consumption,
+     coefficients, incompatible units, renamed lines;
+   - *Missing data* (also yellow) — empty price, quantity, amount, unit or name
+     cells are reported explicitly instead of being silently skipped.
+5. **Confidence Score is explained:** parser type, exact/recovered dimensions,
+   API notices and incomplete lines all affect it.
+6. **Forgot to enter dimensions?** BidScan extracts floor area, ceiling height,
+   rooms, bathrooms, perimeter and wall area from the estimates. If nothing is
+   found, it infers the floor area from floor-work quantities, assumes a 2.7 m
+   ceiling height with an explicit warning, and still checks arithmetic and
+   comparison.
 
-1. **AI — только переводчик.** Модель превращает «грязные» строки сметы (включая
-   фото через Vision) в строгий JSON со стандартными тегами работ. Ей явно
-   запрещено считать и делать выводы.
-2. **Python — единственный источник цифр.** `engine.py` проверяет арифметику строк,
-   итоги, геометрические коридоры, расход материалов и дубли пакетов/подработ.
-3. **Три категории вместо одной:**
-   - *Доказано* (красное) — арифметика, сломанный итог, геометрический абсурд;
-   - *Отличия смет* (синее) — разница цен и объёмов A vs Б, причина не установлена;
-   - *Нужно уточнить* (жёлтое) — дубли «под ключ», завышенный расход, коэффициенты.
-4. **Confidence Score** объясняется: точные размеры стен, тип парсера, сбои API.
-5. При недоступности API для таблиц остаётся локальная проверка арифметики.
+## History
 
-## Зачем в параметрах санузлы
+Every analysis is saved locally in `history.db` under the **User ID** shown in
+the left panel. The same ID can be entered later to load all reports. A report
+stores the form values, recovered parameters and their evidence, full parsed
+estimates (including raw table rows), the report and notices, plus the original
+uploaded files. Open a saved report to inspect the full comparison context,
+download the original files or export the entire JSON. The User ID is an
+identifier, not authentication; do not use a secret as the ID.
 
-Количество ванных и туалетов определяет объём плитки, труб и сантехники.
-Без этой цифры движок не может отличить реальный объём от завышенного.
-Площадь пола и высота потолков нужны, чтобы проверить площади стен и пола.
+## Why bathrooms matter
 
-## Бенчмарк (A3 / R2)
+The number of bathrooms determines realistic quantities of tile, pipework and
+sanitaryware. Without it the engine cannot tell a real volume from an inflated
+one. Floor area and ceiling height are needed for wall and floor corridors.
+
+## Benchmark
 
 ```powershell
 .\.venv\Scripts\python.exe benchmark.py
 ```
 
-Скрипт программно ломает чистую смету 7 типовыми дефектами и считает
-Precision / Recall / F1. Сейчас: **Precision 100 %, Recall 100 %, F1 100 %**.
+The script breaks a clean estimate with typical defects and computes
+Precision / Recall / F1. It also checks detection of a missing price and a
+different table layout in a second estimate.
 
-## Ограничения MVP
+## MVP limitations
 
-- PDF и «акты выполненных работ» не поддерживаются — только сравнение двух смет.
-- Нет выдуманной базы рыночных цен: оверпрайс не «доказывается», а показывается фактом различия.
-- Расходы материалов — укрупнённые нормативы, поэтому всегда попадают в «нужно уточнить».
+- PDF and "acts of completed work" are not supported — only two estimates.
+- There is no invented market-price database: overpayment is never "proven"
+  from prices alone, only differences and arithmetic facts are shown.
+- Material rates are broad guidelines, so they always stay in "needs clarification".
+- History is local to this installation; it is not synced to a server account.
