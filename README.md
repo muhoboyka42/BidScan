@@ -20,8 +20,13 @@ so BidScan recovers the object data from the files themselves.
 ## Connected AI model
 
 BidScan uses the OpenAI-compatible **ARK Cloud** gateway:
-`https://api.ark-labs.cloud/api/v1`, model **arklabsai/Qwen3.6-35B-A3B**
-(multimodal: reads both tables and photos). Fallback models are listed in `.env`.
+`https://api.ark-labs.cloud/api/v1`. The model is discovered from the key at
+runtime and ranked so that **Claude 4.6 is selected automatically if the key
+ever exposes it**; today the best available multimodal model is
+`arklabsai/Qwen3.6-35B-A3B`. Other working models (`Qwen3.5-122B`,
+`Qwen3.8-Flash-Next`) are tried in order if the first one fails. Photos are
+read by a vision-capable model; tables can still be checked locally if AI is
+unavailable.
 
 The key from https://shop.ark-labs.cloud/dashboard is stored in `.env` and is
 excluded from Git. The old Groq key returned `401 Invalid API Key`, so it was
@@ -32,11 +37,14 @@ replaced with a working ARK key. To switch providers, only change
 
 1. **AI is a translator only.** The model turns messy rows (including photos)
    into strict JSON with work tags. It is explicitly forbidden from calculating
-   money or making accusations. It is also told to preserve empty cells and to
-   identify columns by header meaning, not by fixed position.
+   money, deriving missing prices or making accusations. For tables, every
+   number it returns is reconciled against the original cells: if a model
+   swaps row numbers, invents a price or adds a `Total` row as work, the local
+   parser wins. Blank separator columns are mapped by header name and removed
+   from compact data rows, so values cannot shift sideways.
 2. **Python is the only source of figures.** `engine.py` checks line arithmetic,
-   totals, geometry corridors, material rates, package duplicates, and
-   missing fields.
+   totals, geometry corridors, material rates, possible overlaps and missing
+   fields. An incomplete line never becomes a "proven" total error.
 3. **Different table layouts can be compared.** Lines are grouped by work
    meaning and compatible unit, then matched greedily across estimates. A
    turnkey package can therefore be compared with a table split into separate
@@ -48,7 +56,8 @@ replaced with a working ARK key. To switch providers, only change
    - *Needs clarification* (yellow) — duplicates, unusual consumption,
      coefficients, incompatible units, renamed lines;
    - *Missing data* (also yellow) — empty price, quantity, amount, unit or name
-     cells are reported explicitly instead of being silently skipped.
+     cells, absent columns and unclear row layouts are reported explicitly in
+     the **Table deficiencies** section; these notices are never truncated.
 5. **Confidence Score is explained:** parser type, exact/recovered dimensions,
    API notices and incomplete lines all affect it.
 6. **Forgot to enter dimensions?** BidScan extracts floor area, ceiling height,
@@ -80,8 +89,10 @@ one. Floor area and ceiling height are needed for wall and floor corridors.
 ```
 
 The script breaks a clean estimate with typical defects and computes
-Precision / Recall / F1. It also checks detection of a missing price and a
-different table layout in a second estimate.
+Precision / Recall / F1. It also parses real CSV strings to verify extra blank
+header columns, two completely different table layouts, Cyrillic work names,
+an explicitly listed missing price, suffix-bearing prices and recovery of
+object dimensions when the top form fields are empty.
 
 ## MVP limitations
 

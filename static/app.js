@@ -186,6 +186,9 @@ function render(report, entry = null) {
   }
   $('warnings').innerHTML = notices.map(w => `<div class="warn">⚠ ${esc(w)}</div>`).join('');
 
+  renderTableIssues(report.table_issues || []);
+  renderRecovered(report.parameters || {});
+
   if (entry) {
     $('historyBanner').innerHTML = `Viewing saved report <b>#${esc(entry.id)}</b> from ${esc(entry.created_at)} under User ID <b>${esc(entry.user_id)}</b>. All source data is shown in the context panel below.`;
     $('historyBanner').hidden = false;
@@ -220,6 +223,31 @@ function render(report, entry = null) {
   $('report').scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
+function renderTableIssues(issues) {
+  const box = $('tableIssues');
+  if (!issues.length) { box.hidden = true; box.innerHTML = ''; return; }
+  box.innerHTML = `<h3 class="split-title">Table deficiencies (${issues.length})</h3>` +
+    issues.map(i => `<div class="issue">
+      <b>${esc(i.estimate)} · line ${esc(i.line)}</b> — ${esc(i.title)}
+      <div class="micro">${esc(i.calc)}</div>
+      <div class="micro">Ask: ${esc(i.question)}</div>
+    </div>`).join('');
+  box.hidden = false;
+}
+
+function renderRecovered(parameters) {
+  const recovered = Object.entries(parameters).filter(([key, value]) =>
+    key !== 'geometry' && value && value.value !== null && value.value !== undefined &&
+    value.source && value.source !== 'entered by user' && value.source !== 'not supplied'
+  );
+  const box = $('recoveryInfo');
+  if (!recovered.length) { box.hidden = true; box.innerHTML = ''; return; }
+  box.innerHTML = '<b>Taken from the estimates:</b> ' + recovered.map(([key, value]) =>
+    `${esc(key)} = ${esc(value.value)} (${esc(value.source)})`
+  ).join(' · ');
+  box.hidden = false;
+}
+
 function flagHtml(f) {
   const amt = f.amount ? `<div class="flag-amount">${money(f.amount)}</div>` : '';
   return `<div class="flag ${f.category}" data-id="${f.id}">
@@ -247,7 +275,7 @@ function renderTable() {
   if (!est) { thead.innerHTML = ''; tbody.innerHTML = ''; return; }
   thead.innerHTML = '<tr><th>No.</th><th>Work item (recognised line)</th><th class="num">Qty</th><th class="num">Price</th><th class="num">Amount</th></tr>';
   tbody.innerHTML = est.items.map(it => `<tr data-line="${esc(it.line)}" title="${esc(it.raw)}">
-    <td>${esc(it.line)}</td><td>${esc(it.name)}</td>
+    <td>${esc(it.line)}</td><td>${esc(it.display_name || it.name)}</td>
     <td class="num ${it.qty === null ? 'missing-value' : ''}">${it.qty === null ? '—' : esc(it.qty)}${it.qty === null ? '' : ' ' + esc(it.unit || '')}</td>
     <td class="num ${it.unit_price === null ? 'missing-value' : ''}">${it.unit_price === null ? 'MISSING' : money(it.unit_price)}</td>
     <td class="num ${it.amount === null ? 'missing-value' : ''}">${it.amount === null ? 'MISSING' : money(it.amount)}</td>
@@ -382,7 +410,7 @@ function renderContext(entry) {
   const parsedHtml = Object.entries(entry.estimates || {}).map(([label, est]) => {
     if (!est) return '';
     const rows = (est.items || []).map(it => `<tr>
-      <td>${esc(it.line)}</td><td>${esc(it.name)}</td><td>${esc(it.tag)}</td>
+      <td>${esc(it.line)}</td><td>${esc(it.display_name || it.name)}</td><td>${esc(it.tag)}</td>
       <td>${esc(it.qty ?? '—')} ${esc(it.unit || '')}</td>
       <td>${esc(it.unit_price ?? '—')}</td><td>${esc(it.amount ?? '—')}</td>
       <td class="raw">${esc(it.raw)}</td></tr>`).join('');

@@ -7,6 +7,28 @@ There is no invented market-price database: only maths and explicit geometry.
 import math
 import re
 
+# Matching works across differently named tables, including Russian source rows.
+_CYR2LAT = {
+    "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "e",
+    "ж": "zh", "з": "z", "и": "i", "й": "y", "к": "k", "л": "l", "м": "m",
+    "н": "n", "о": "o", "п": "p", "р": "r", "с": "s", "т": "t", "у": "u",
+    "ф": "f", "х": "h", "ц": "ts", "ч": "ch", "ш": "sh", "щ": "sch",
+    "ъ": "", "ы": "y", "ь": "", "э": "e", "ю": "yu", "я": "ya",
+}
+
+
+def normalize_text(text):
+    """Lowercase, transliterate Cyrillic and strip punctuation for comparisons."""
+    s = str(text or "").lower().replace("ё", "е")
+    s = "".join(_CYR2LAT.get(ch, ch) for ch in s)
+    s = re.sub(r"[^a-z0-9]+", " ", s)
+    return " ".join(s.split())
+
+
+def work_tokens(text):
+    tokens = set(normalize_text(text).split())
+    return {t for t in tokens if len(t) > 2}
+
 AREA_UNITS = {"m2", "м2", "м²", "м кв", "кв.м", "кв м", "m²", "sqm", "sq.m", "ft2"}
 LINEAR_UNITS = {"m", "м", "п.м", "пог.м", "м.п.", "пм", "linear m"}
 MASS_UNITS = {"kg", "кг", "kg.", "t", "т"}
@@ -162,17 +184,49 @@ TAGS = {
     },
 }
 
+# Meaning synonyms used only for matching lines, never for calculations.
+WORK_SYNONYMS = {
+    "finish.walls.turnkey": ["steny pod klyuch", "otdelka sten pod klyuch",
+                             "otdelka sten", "chistovaya otdelka sten",
+                             "wall finishing", "wall finish package", "walls package"],
+    "finishing.putty.walls": ["shpaklevka sten", "shtukaturka sten", "putty walls",
+                              "plaster walls", "spackling walls", "wall plastering"],
+    "finishing.paint.walls": ["pokraska sten", "painting walls", "wall painting",
+                              "malyarnye raboty sten"],
+    "prep.priming": ["gruntovka sten", "wall primer", "priming walls", "surface priming"],
+    "floor.tile": ["ukladka plitki pol", "plitka pola", "floor tiling", "tiling floor"],
+    "electrical.turnkey": ["electromontazh pod klyuch", "elektrika pod klyuch",
+                           "electrical turnkey", "electrical package", "electrics turnkey"],
+    "electrical.sockets": ["ustanovka rozetok", "rozetki i vyklyuchateli",
+                           "socket installation", "switches installation"],
+    "plumbing.turnkey": ["santekhnika pod klyuch", "plumbing package", "water supply turnkey"],
+    "material.putty": ["shpaklevka 25 kg", "gipsovaya shpaklevka", "putty 25 kg", "putty bag"],
+}
+
+PACKAGE_HINTS = {
+    "finish.walls.turnkey": ["pod klyuch", "turnkey", "package", "komplekt",
+                             "wall finishing", "otdelka sten"],
+    "electrical.turnkey": ["electrical pod klyuch", "electromontazh pod klyuch",
+                           "electrical turnkey", "electrical package"],
+    "plumbing.turnkey": ["santekhnika pod klyuch", "plumbing turnkey", "plumbing package"],
+}
+
 # Package work that usually includes the listed sub-items.
 PACKAGES = {
     "electrical.turnkey": ["electrical.wiring", "electrical.sockets", "electrical.lighting"],
     "plumbing.turnkey": ["plumbing.pipe", "plumbing.fixtures"],
-    "finishing.putty.walls": ["prep.priming"],
     "finish.walls.turnkey": ["prep.priming", "finishing.putty.walls", "finishing.paint.walls"],
 }
 
+# Scope overlaps worth asking about. These are NOT used to skip price/qty
+# comparisons: putty and priming are separate works, not a turnkey package.
+POSSIBLE_OVERLAPS = dict(PACKAGES)
+POSSIBLE_OVERLAPS["finishing.putty.walls"] = ["prep.priming"]
+
 UNIT_CANON = {
     "м2": "m2", "м²": "m2", "мкв": "m2", "квм": "m2", "кв.м": "m2", "м2.": "m2",
-    "sqm": "m2", "sq.m": "m2", "squaremeter": "m2", "squaremeters": "m2",
+    "sqm": "m2", "sq.m": "m2", "sqmt": "m2", "squaremeter": "m2", "squaremeters": "m2",
+    "kvadratnymetr": "m2",
     "м": "m", "пм": "m", "погм": "m", "мп": "m", "linearm": "m", "lm": "m",
     "шт": "pcs", "шт.": "pcs", "pc": "pcs", "pcs": "pcs", "piece": "pcs", "pieces": "pcs",
     "ед": "pcs", "ед.": "pcs", "штук": "pcs",
@@ -192,13 +246,24 @@ def guess_tag(text):
     """Heuristic tag for the local fallback parser (no LLM)."""
     if not text:
         return "other"
-    s = str(text).lower()
+    s = normalize_text(text)
     best, best_score = "other", 0
     for tag, meta in TAGS.items():
-        score = sum(1 for kw in meta["keywords"] if kw in s)
+        score = sum(2 if normalize_text(kw) in s else 0 for kw in meta["keywords"])
+        score += sum(3 if normalize_text(syn) in s else 0
+                     for syn in WORK_SYNONYMS.get(tag, []))
         if score > best_score:
             best, best_score = tag, score
     return best
+
+
+def package_for_text(text):
+    """Recognise a package/turnkey line even when its tag is 'other'."""
+    s = normalize_text(text)
+    for tag, hints in PACKAGE_HINTS.items():
+        if any(hint in s for hint in hints):
+            return tag
+    return None
 
 
 def is_area(unit):
@@ -222,8 +287,13 @@ def canonical_unit(unit):
 
 
 def units_compatible(a, b):
+    """Two values are comparable only when both units are known and equal.
+
+    Treating an empty unit as compatible with everything merged unrelated
+    lines after tables with blank separator columns were parsed.
+    """
     ca, cb = canonical_unit(a), canonical_unit(b)
-    return not ca or not cb or ca == cb
+    return bool(ca) and bool(cb) and ca == cb
 
 
 def _positive(value):

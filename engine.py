@@ -8,12 +8,16 @@ import difflib
 import re
 from statistics import median
 
-from ontology import (PACKAGES, TAGS, canonical_unit, geometry, is_area,
-                      tag_label, units_compatible)
+from ontology import (PACKAGES, POSSIBLE_OVERLAPS, TAGS, WORK_SYNONYMS,
+                      canonical_unit, geometry, is_area, normalize_text,
+                      package_for_text, work_tokens, tag_label, units_compatible)
 
 FLAG_LIMIT = 16
 _STOP_WORDS = {"work", "works", "the", "and", "for", "with", "under", "key", "turnkey",
                "под", "ключ", "работ", "работы", "работа", "монтаж", "установк", "выполн"}
+_STOP = {normalize_text(w) for w in _STOP_WORDS} | {
+    "from", "with", "this", "that", "dlya", "po", "i", "v", "na", "za",
+}
 
 
 def num(x):
@@ -59,6 +63,11 @@ def _greeting():
     return "Hello! Could you please help me clarify one item in the estimate?"
 
 
+def _item_name(it):
+    """User-facing label, even when the source name cell was empty."""
+    return str(it.get("display_name") or it.get("name") or "unnamed item")
+
+
 def _arithmetic(est, items, label):
     flags = []
     for it in items:
@@ -79,9 +88,9 @@ def _arithmetic(est, items, label):
             f"Line {line}: arithmetic error - {rub(abs(diff))}",
             label, line, it.get("raw"), calc,
             amount=max(diff, 0), confidence=99,
-            question=(f"In line {line} ('{it.get('name')}') we get {rub(expected)}, "
+            question=(f"In line {line} ('{_item_name(it)}') we get {rub(expected)}, "
                       f"but the estimate says {rub(a)}. Where does the {rub(abs(diff))} difference come from?"),
-            message=(f"{_greeting()} In line {line} '{it.get('name')}': {num(q)} {unit} x {num(p)} RUB "
+            message=(f"{_greeting()} In line {line} '{_item_name(it)}': {num(q)} {unit} x {num(p)} RUB "
                      f"= {rub(expected)}, but {rub(a)} is shown. This looks like a typo of "
                      f"{rub(abs(diff))}. Could you please check it and send a corrected estimate?"),
         ))
@@ -92,7 +101,11 @@ def _totals(est, items, label):
     declared = est.get("declared_total")
     if declared is None:
         return []
-    summed = sum(float(i["amount"]) for i in items if i.get("amount") is not None)
+    if any(i.get("amount") is None for i in items):
+        # A partial sum cannot prove that the declared total is wrong. The
+        # incomplete lines are reported separately as table deficiencies.
+        return []
+    summed = sum(float(i["amount"]) for i in items)
     diff = round(float(declared) - summed, 2)
     if abs(diff) <= 1:
         return []
@@ -140,10 +153,10 @@ def _geometry(est, items, label, geo):
                 "red", "geometry", f"Line {num(it.get('line'))}: quantity is geometrically impossible",
                 label, num(it.get("line")), it.get("raw"), calc,
                 amount=max(savings, 0), confidence=90,
-                question=(f"Line '{it.get('name')}' shows {num(q)} {unit}. That is above the upper "
+                question=(f"Line '{_item_name(it)}' shows {num(q)} {unit}. That is above the upper "
                           f"corridor of {num(cap)} {unit} for {num(geo['floor_area'])} m2. "
                           f"How was this quantity measured?"),
-                message=(f"{_greeting()} Line {num(it.get('line'))} '{it.get('name')}' shows "
+                message=(f"{_greeting()} Line {num(it.get('line'))} '{_item_name(it)}' shows "
                          f"{num(q)} {unit}. For {num(geo['floor_area'])} m2 and {num(geo['height'])} m "
                          f"ceiling height, the expected surface is about {num(expected)} {unit} and the "
                          f"hard upper limit is {num(cap)} {unit}. Please re-check the measurements."),
@@ -157,9 +170,9 @@ def _geometry(est, items, label, geo):
                 "yellow", "volume", f"Line {num(it.get('line'))}: quantity above the guideline",
                 label, num(it.get("line")), it.get("raw"), calc,
                 confidence=72,
-                question=(f"How was the quantity of {num(q)} {unit} in '{it.get('name')}' calculated? "
+                question=(f"How was the quantity of {num(q)} {unit} in '{_item_name(it)}' calculated? "
                           f"The guideline for your dimensions is about {num(expected)} {unit}."),
-                message=(f"{_greeting()} For '{it.get('name')}' the guideline is about {num(expected)} {unit}, "
+                message=(f"{_greeting()} For '{_item_name(it)}' the guideline is about {num(expected)} {unit}, "
                          f"while the estimate says {num(q)} {unit}. Please explain the calculation "
                          f"so I can understand the measurements."),
                 extra={"expected": expected},
@@ -199,9 +212,9 @@ def _consumption(est, items, label, geo):
             "yellow", "consumption", f"Line {num(it.get('line'))}: material use above the guideline",
             label, num(it.get("line")), it.get("raw"), calc,
             confidence=68,
-            question=(f"The estimate lists {num(q)} {unit} of '{it.get('name')}'. A broad guideline gives "
+            question=(f"The estimate lists {num(q)} {unit} of '{_item_name(it)}'. A broad guideline gives "
                       f"about {num(required)} {unit}. How many coats and what rate did you use?"),
-            message=(f"{_greeting()} Line {num(it.get('line'))} '{it.get('name')}' shows {num(q)} {unit}. "
+            message=(f"{_greeting()} Line {num(it.get('line'))} '{_item_name(it)}' shows {num(q)} {unit}. "
                      f"A broad guideline ({cons['note']}) gives about {num(required)} {unit} for these "
                      f"dimensions. Please explain how the quantity was calculated."),
             extra={"required": required, "ratio": round(ratio, 2)},
@@ -212,24 +225,24 @@ def _consumption(est, items, label, geo):
 def _duplicates(est, items, label):
     tags = {it.get("tag") for it in items if it.get("tag")}
     flags = []
-    for package, contents in PACKAGES.items():
-        if package not in tags:
+    for source, contents in POSSIBLE_OVERLAPS.items():
+        if source not in tags:
             continue
         overlap = tags.intersection(contents)
         if not overlap:
             continue
         names = ", ".join(f"'{tag_label(t)}'" for t in sorted(overlap))
-        calc = (f"The estimate contains both the package '{tag_label(package)}' and separate items: "
-                f"{names}. Package contents vary between contractors, so this is a question, "
+        calc = (f"The estimate contains both '{tag_label(source)}' and separate items: "
+                f"{names}. Scope may overlap between contractors, so this is a question, "
                 f"not a proven duplicate.")
         flags.append(_flag(
-            "yellow", "duplicate", f"Possible duplicate: '{tag_label(package)}'",
+            "yellow", "duplicate", f"Possible overlap: '{tag_label(source)}'",
             label, "—", "", calc, confidence=64,
-            question=(f"Please confirm whether {names} are included in '{tag_label(package)}' "
+            question=(f"Please confirm whether {names} are included in '{tag_label(source)}' "
                       f"so that the same work is not paid twice."),
-            message=(f"{_greeting()} The estimate has '{tag_label(package)}' and separate lines {names}. "
-                     f"Are those works already part of the package, or are they charged separately?"),
-            extra={"package": package, "overlap": sorted(overlap)},
+            message=(f"{_greeting()} The estimate has '{tag_label(source)}' and separate lines {names}. "
+                     f"Are those works already included, or are they charged separately?"),
+            extra={"package": source, "overlap": sorted(overlap)},
         ))
     return flags
 
@@ -245,7 +258,7 @@ def _coefficients(est, items, label):
         flags.append(_flag(
             "yellow", "coefficient", f"Line {num(it.get('line'))}: hidden coefficient x{num(coef)}",
             label, num(it.get("line")), it.get("raw"), calc, confidence=60,
-            question=f"Please explain the coefficient x{num(coef)} in '{it.get('name')}' - is it already in the quantity?",
+            question=f"Please explain the coefficient x{num(coef)} in '{_item_name(it)}' - is it already in the quantity?",
             message=(f"{_greeting()} Line {num(it.get('line'))} shows a coefficient x{num(coef)}. "
                      f"Does it apply to the quantity or the price, and is the reserve counted twice?"),
         ))
@@ -266,13 +279,13 @@ def _data_quality(est, label):
     """Observable gaps in the source table. Reported explicitly, never invented."""
     flags = []
     for it in est.get("items", []):
-        missing = [human for key, human, _ in _MISSING_LABELS
-                   if it.get(key) is None or it.get(key) == ""]
+        missing_keys = [key for key, _, _ in _MISSING_LABELS
+                        if it.get(key) is None or it.get(key) == ""]
+        missing = [human for key, human, _ in _MISSING_LABELS if key in missing_keys]
         if not missing:
             continue
-        first = next(key for key, _, _ in _MISSING_LABELS
-                     if it.get(key) is None or it.get(key) == "")
-        impacts = [impact for key, _, impact in _MISSING_LABELS if key in missing]
+        first = missing_keys[0]
+        impacts = [impact for key, _, impact in _MISSING_LABELS if key in missing_keys]
         line = num(it.get("line"))
         calc = (f"Line {line} has no {', '.join(missing)}. This is a gap in the source document, "
                 f"not proof of overpayment. Without it we cannot {', '.join(impacts)}.")
@@ -283,20 +296,68 @@ def _data_quality(est, label):
             "yellow", f"missing_{_MISSING_CODES.get(first, first)}",
             f"Line {line}: missing {', '.join(missing)}",
             label, line, it.get("raw"), calc, confidence=96,
-            question=(f"Line {line} ('{it.get('name') or 'unnamed item'}') has no "
+            question=(f"Line {line} ('{_item_name(it) or 'unnamed item'}') has no "
                       f"{', '.join(missing)}. Could you please send the completed line?"),
-            message=(f"{_greeting()} Line {line} '{it.get('name') or 'unnamed item'}' has no "
+            message=(f"{_greeting()} Line {line} '{_item_name(it) or 'unnamed item'}' has no "
                      f"{', '.join(missing)} in the estimate. Without this value the line cannot be "
                      f"verified or compared. Please send a completed version."),
             extra={"fields": missing, "line": it.get("line")},
+        ))
+        if it.get("parse_uncertain"):
+            flags.append(_flag(
+                "yellow", "missing_mapping", f"Line {line}: column meaning is unclear",
+                label, line, it.get("raw"),
+                "The cells in this row do not line up with the table header even after "
+                "checking the quantity x price = amount relationship. The figures from "
+                "this row are not used as proof of an error.", confidence=85,
+                question=(f"Line {line} ('{_item_name(it)}') has an unclear column layout. "
+                          "Could you send this row in the same column order as the header?"),
+                message=(f"{_greeting()} Line {line} '{_item_name(it)}' does not line up with "
+                         "the table columns. Please resend it so the figures can be verified."),
+                extra={"fields": ["reliable column mapping"], "line": it.get("line")},
+            ))
+
+    column_labels = {"name": "work-item name", "qty": "quantity", "unit": "unit of measure",
+                     "price": "unit price", "amount": "line amount"}
+    for role in est.get("missing_columns", []):
+        label_text = column_labels.get(role, role)
+        calc = (f"The source table has no {label_text} column. Values could not be read for "
+                f"this field, so the affected lines stay unverified.")
+        flags.append(_flag(
+            "yellow", f"missing_column_{role}", f"Table has no {label_text} column",
+            label, "TABLE", "", calc, confidence=94,
+            question=f"The estimate has no {label_text} column. Could you send a table with that column?",
+            message=(f"{_greeting()} The estimate table has no {label_text} column. "
+                     f"Please send a completed version so the figures can be checked."),
+            extra={"fields": [label_text], "column": role},
         ))
     return flags
 
 
 def _slug(text):
-    s = str(text or "").lower()
-    s = re.sub(r"[^a-z0-9а-яё]+", " ", s)
-    return " ".join(w for w in s.split() if len(w) > 2 and w not in _STOP_WORDS)
+    s = normalize_text(text)
+    return " ".join(w for w in s.split() if len(w) > 2 and w not in _STOP)
+
+
+def _group_tokens(group):
+    tokens = set()
+    for text in [group.get("label", "")] + list(group.get("names", [])):
+        tokens |= work_tokens(text)
+    for tag in group.get("tags", []):
+        tokens |= work_tokens(tag_label(tag))
+        for synonym in WORK_SYNONYMS.get(tag, []):
+            tokens |= work_tokens(synonym)
+    return {t for t in tokens if t not in _STOP}
+
+
+def _similarity(a, b):
+    ta, tb = _group_tokens(a), _group_tokens(b)
+    if not ta or not tb:
+        return 0.0
+    overlap = len(ta & tb) / len(ta | tb)
+    sequence = difflib.SequenceMatcher(None, " ".join(sorted(ta)),
+                                       " ".join(sorted(tb))).ratio()
+    return max(overlap, sequence)
 
 
 def _groups(est):
@@ -309,8 +370,8 @@ def _groups(est):
     for it in est.get("items", []):
         tag = it.get("tag") or "other"
         unit = it.get("unit") or ""
-        label = tag_label(tag) if tag != "other" else (it.get("name") or "Unclassified item")
-        names = [str(it.get("name") or label)]
+        label = tag_label(tag) if tag != "other" else _item_name(it)
+        names = [_item_name(it) if _item_name(it) != "unnamed item" else label]
         candidate = None
         for group in groups:
             same_tag = group["tags"] == {tag} and tag != "other"
@@ -349,21 +410,34 @@ def _groups(est):
 
 
 def _score_groups(a, b):
-    if a["tags"] and b["tags"] and set(a["tags"]) & set(b["tags"]) and "other" not in set(a["tags"]) | set(b["tags"]):
-        return 1.0
-    texts_a = [a["label"]] + a["names"]
-    texts_b = [b["label"]] + b["names"]
-    text_score = max(difflib.SequenceMatcher(None, _slug(x), _slug(y)).ratio()
-                     for x in texts_a for y in texts_b)
     ta, tb = set(a["tags"]), set(b["tags"])
+    common = (ta & tb) - {"other"}
+    compatible = units_compatible(a["unit"], b["unit"])
+    text_score = _similarity(a, b)
+    if not compatible:
+        text_score *= 0.7
+    if common:
+        return 1.0 if compatible else max(0.68, text_score)
+    # A package/component match still needs textual evidence, otherwise an
+    # unrelated line with a package tag would swallow a different work item.
     for x, y in ((ta, tb), (tb, ta)):
         for tag in x:
-            # A package and its component may match only when their names are
-            # also similar. A lone sub-item must never be matched to a package
-            # just because it appears somewhere in that package.
-            if tag in PACKAGES and any(other in PACKAGES[tag] for other in y):
-                return max(text_score, 0.72) if text_score >= 0.45 else 0.0
+            if tag in PACKAGES and any(other in PACKAGES[tag] for other in y) \
+                    and text_score >= 0.45:
+                return max(0.82, text_score) if compatible else max(0.66, text_score)
+    texts_a = " ".join([a["label"]] + a["names"])
+    texts_b = " ".join([b["label"]] + b["names"])
+    pkg_a, pkg_b = package_for_text(texts_a), package_for_text(texts_b)
+    if ((pkg_a and pkg_a in tb) or (pkg_b and pkg_b in ta)) and text_score >= 0.42:
+        return max(0.82, text_score) if compatible else max(0.66, text_score)
     return text_score
+
+
+def _package_tag(group):
+    known = next((t for t in group["tags"] if t in PACKAGES), None)
+    if known:
+        return known
+    return package_for_text(" ".join([group["label"]] + group["names"]))
 
 
 def _combine_groups(groups, label, tags):
@@ -389,25 +463,28 @@ def _combine_groups(groups, label, tags):
 
 
 def _expand_packages(groups, other_groups):
-    """Compare a turnkey package with all its split lines on the other side."""
+    """Combine split lines when the other estimate uses one package/turnkey line."""
     remaining = list(other_groups)
     replacements = []
     for group in groups:
-        for package in group["tags"]:
-            if package not in PACKAGES:
-                continue
-            target_tags = set(PACKAGES[package]) | {package}
-            components = [g for g in remaining if set(g["tags"]) & target_tags]
-            # One line versus one line needs no expansion. Only a split
-            # representation (several related lines) is combined.
-            if len(components) <= 1:
-                continue
-            combined = _combine_groups(components, group["label"],
-                                       [package] + group["tags"] + [t for g in components for t in g["tags"]])
-            for component in components:
-                remaining.remove(component)
-            replacements.append(combined)
-            break
+        package = _package_tag(group)
+        if not package:
+            continue
+        target_tags = set(PACKAGES.get(package, [])) | {package}
+        pseudo = {"label": tag_label(package), "names": [tag_label(package)],
+                  "tags": [package]}
+        components = [g for g in remaining
+                      if (set(g["tags"]) & target_tags) or _similarity(g, pseudo) >= 0.62]
+        # One line versus one line needs no expansion. Only a split
+        # representation (several related lines) is combined.
+        if len(components) <= 1:
+            continue
+        combined = _combine_groups(components, group["label"],
+                                   [package] + group["tags"] +
+                                   [t for g in components for t in g["tags"]])
+        for component in components:
+            remaining.remove(component)
+        replacements.append(combined)
     return remaining + replacements
 
 
@@ -440,6 +517,7 @@ def _group_line(ga, gb):
 
 def _compare(a, b):
     flags = []
+    comparison = {"matched": [], "only_a": [], "only_b": []}
     a_groups, b_groups = _groups(a), _groups(b)
     # A row "wall finishing package" versus three separate wall works is the
     # classic "different table" case: combine the split side first.
@@ -449,26 +527,37 @@ def _compare(a, b):
 
     for ga, gb, score in matched:
         intro = _group_line(ga, gb)
+        comparison["matched"].append({
+            "a": ga["label"], "b": gb["label"], "score": round(score, 2),
+            "a_lines": ga["lines"], "b_lines": gb["lines"],
+            "a_amount": ga["amount"], "b_amount": gb["amount"],
+        })
         unit = ga["unit"] or gb["unit"] or "unit"
         comparable = units_compatible(ga["unit"], gb["unit"])
         price_flag = qty_flag = False
         # A turnkey package price is not comparable with the sum of separate
         # work rates: the scope is different, so only grouped totals are used.
-        package_match = any(t in PACKAGES for t in ga["tags"] + gb["tags"]) and \
+        package_match = bool(_package_tag(ga) or _package_tag(gb)) and \
             (len(ga["items"]) > 1 or len(gb["items"]) > 1)
 
         if package_match:
             pass
         elif not comparable:
-            calc = (f"{intro} Units differ: A uses '{ga['unit'] or 'not stated'}', "
+            detail = ("The unit is not stated in one of the estimates"
+                      if not ga["unit"] or not gb["unit"] else "The units differ")
+            calc = (f"{intro} {detail}: A uses '{ga['unit'] or 'not stated'}', "
                     f"B uses '{gb['unit'] or 'not stated'}'. Prices cannot be compared directly.")
             flags.append(_flag(
                 "yellow", "unit_mismatch", f"'{ga['label']}': units are not comparable",
                 "A vs B", ", ".join(ga["lines"]), ga["items"][0].get("raw"), calc,
                 confidence=88,
-                question=f"Please confirm the unit for '{ga['label']}': the estimates use different units.",
-                message=(f"{_greeting()} For '{ga['label']}' one estimate uses '{ga['unit']}' and the other "
-                         f"'{gb['unit']}'. Please confirm the unit so I can compare the prices correctly."),
+                question=(f"Please confirm the unit for '{ga['label']}': "
+                          f"A shows '{ga['unit'] or 'not stated'}' and B shows "
+                          f"'{gb['unit'] or 'not stated'}'."),
+                message=(f"{_greeting()} For '{ga['label']}' one estimate uses "
+                         f"'{ga['unit'] or 'not stated'}' and the other "
+                         f"'{gb['unit'] or 'not stated'}'. Please confirm the unit so I can "
+                         "compare the prices correctly."),
                 extra={"unit_a": ga["unit"], "unit_b": gb["unit"]},
             ))
         else:
@@ -573,7 +662,11 @@ def _compare(a, b):
                 message=(f"{_greeting()} The first total is {rub(ta)} and the second is {rub(tb)}. "
                          f"Please attach an explanation of the {rub(abs(delta))} recalculation."),
             ))
-    return flags
+    comparison["only_a"] = [{"label": g["label"], "lines": g["lines"],
+                             "amount": g["amount"]} for g in only_a]
+    comparison["only_b"] = [{"label": g["label"], "lines": g["lines"],
+                             "amount": g["amount"]} for g in only_b]
+    return flags, comparison
 
 
 def _merge_duplicates(flags):
@@ -666,21 +759,26 @@ def analyze(a, params, b=None, warnings=None, param_sources=None):
         flags += _coefficients(est, items, label)
         flags += _duplicates(est, items, label)
 
+    comparison = {}
     if b:
-        flags += _compare(a, b)
+        comparison_flags, comparison = _compare(a, b)
+        flags += comparison_flags
 
     flags = _merge_duplicates(flags)
-    missing_count = sum(1 for f in flags if f["code"].startswith("missing_"))
-
     order = {"red": 0, "fact": 1, "yellow": 2}
     flags.sort(key=lambda f: (order[f["category"]],
                               0 if f["code"].startswith("missing_") else 1,
                               -f["amount"], f["title"]))
-    hidden = max(0, len(flags) - FLAG_LIMIT)
-    flags = flags[:FLAG_LIMIT]
-    for i, f in enumerate(flags, 1):
+    # Table deficiencies are never truncated: the user asked to see every one.
+    quality_flags = [f for f in flags if f["code"].startswith("missing_")]
+    other_flags = [f for f in flags if not f["code"].startswith("missing_")]
+    other_visible = other_flags[:FLAG_LIMIT]
+    hidden = len(other_flags) - len(other_visible)
+    visible = quality_flags + other_visible
+    for i, f in enumerate(visible, 1):
         f["id"] = f"f{i}"
 
+    missing_count = len(quality_flags)
     proven = round(sum(f["amount"] for f in flags if f["category"] == "red"), 2)
     discussion = round(sum(f["amount"] for f in flags if f["category"] == "fact"), 2)
     counts = {
@@ -689,6 +787,14 @@ def analyze(a, params, b=None, warnings=None, param_sources=None):
         "yellow": sum(1 for f in flags if f["category"] == "yellow"),
         "data_quality": missing_count,
     }
+    table_issues = [{
+        "estimate": f["estimate"],
+        "line": f["line"],
+        "title": f["title"],
+        "fields": (f.get("extra") or {}).get("fields", []),
+        "calc": f["calc"],
+        "question": f["question"],
+    } for f in quality_flags]
 
     return {
         "summary": {
@@ -697,10 +803,13 @@ def analyze(a, params, b=None, warnings=None, param_sources=None):
             "counts": counts,
             "hidden": hidden,
             "has_comparison": bool(b),
+            "table_issues": missing_count,
         },
         "confidence": _confidence(a, b, params, warnings, geo, missing_count),
         "parameters": _parameters(params, sources, geo),
-        "flags": flags,
+        "flags": visible,
+        "table_issues": table_issues,
+        "comparison": comparison,
         "estimates": {
             "A": _public_est(a),
             **({"B": _public_est(b)} if b else {}),
@@ -719,8 +828,12 @@ def _public_est(est):
         "object_info": est.get("object_info", {}),
         "layout_notes": est.get("layout_notes", []),
         "column_mapping": est.get("column_mapping", {}),
+        "missing_columns": est.get("missing_columns", []),
+        "model": est.get("model", ""),
+        "verified_against_cells": est.get("verified_against_cells", False),
         "items": [{
             "line": it.get("line"), "raw": it.get("raw"), "name": it.get("name"),
+            "display_name": _item_name(it),
             "tag": it.get("tag"), "qty": it.get("qty"), "unit": it.get("unit"),
             "unit_price": it.get("unit_price"), "amount": it.get("amount"),
             "coefficient": it.get("coefficient"), "note": it.get("note", ""),

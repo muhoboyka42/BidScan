@@ -65,29 +65,37 @@ def _resolve_params(form_params, parsed, warnings):
                 continue
             value = entry.get("value") if isinstance(entry, dict) else entry
             evidence = entry.get("evidence") if isinstance(entry, dict) else ""
-            found.setdefault(key, (value, f"estimate {label}", evidence))
+            found.setdefault(key, []).append((value, f"estimate {label}", evidence))
+
+    def _differs(left, right):
+        return abs(float(left) - float(right)) > max(0.01, abs(float(right)) * 0.02)
 
     for key in _PARAM_FIELDS:
         entered = form_params.get(key)
-        recovered = found.get(key)
+        recovered = [r for r in found.get(key, []) if r[0] is not None]
         if entered is not None:
             params[key] = entered
             sources[key] = {"source": "entered by user", "evidence": ""}
-            if recovered and recovered[0] is not None and \
-                    abs(float(recovered[0]) - entered) > max(0.01, abs(entered) * 0.02):
-                warnings.append(
-                    f"Your '{key}' ({entered}) differs from the value found in the estimate "
-                    f"({recovered[0]}); your value is used."
-                )
-        elif recovered and recovered[0] is not None:
-            params[key] = recovered[0]
-            sources[key] = {"source": recovered[1], "evidence": recovered[2]}
+            for value, source, _ in recovered:
+                if _differs(value, entered):
+                    warnings.append(
+                        f"Your '{key}' ({entered}) differs from the value found in {source} "
+                        f"({value}); your value is used."
+                    )
+        elif recovered:
+            params[key] = recovered[0][0]
+            sources[key] = {"source": recovered[0][1], "evidence": recovered[0][2]}
+            if len(recovered) > 1 and any(_differs(r[0], recovered[0][0]) for r in recovered[1:]):
+                values = ", ".join(f"{r[1]}: {r[0]}" for r in recovered)
+                warnings.append(f"Estimates disagree about '{key}' ({values}); estimate A is used.")
         else:
             params[key] = None
 
     if params.get("floor_area") is None:
         candidates = []
         for est in parsed.values():
+            if not est:
+                continue
             for item in est.get("items", []):
                 if item.get("tag") in ("floor.screed", "floor.tile", "floor.laminate") \
                         and canonical_unit(item.get("unit")) == "m2" and item.get("qty"):

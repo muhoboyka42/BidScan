@@ -7,9 +7,16 @@ from copy import deepcopy
 from pathlib import Path
 
 from engine import analyze
+from parser import extract_object_info, parse_estimate, to_num
 
 PARAMS = {"floor_area": 50, "ceiling_height": 2.7, "rooms": 2,
           "bathrooms": 1, "perimeter": 28, "wall_area": None}
+
+
+def csv_est(text, filename):
+    """Parse a CSV exactly like the web app, without AI."""
+    est, _ = parse_estimate(text.encode("utf-8"), filename, use_ai=False)
+    return est
 
 
 def base_estimate():
@@ -96,12 +103,58 @@ def cases():
 
     yield "different_layout", deepcopy(clean), _alternative_layout(), []
 
+    # Parser-level regressions: the same facts in completely different tables.
+    shifted = csv_est(
+        "No;Work item;Unit;;Quantity;Price;Amount\n"
+        "1;Wall putty;m2;48;380;18240\n"
+        "2;Wall painting;m2;48;320;15360\n"
+        "3;Floor tiling;m2;52;950;49400\n"
+        "Total;;;;;83000\n", "shifted.csv")
+    yield "extra_blank_header_column", shifted, None, []
+
+    standard = csv_est(
+        "No;Work item;Unit;Qty;Price;Amount\n"
+        "1;Wall putty;m2;48;380;18240\n"
+        "2;Wall painting;m2;48;320;15360\n"
+        "3;Floor tiling;m2;52;950;49400\n"
+        "Total;;;;;83000\n", "standard.csv")
+    separated = csv_est(
+        "Description;;Qty;;Unit;;Rate;;Amount\n"
+        "Wall putty;;48;;sqm;;380;;18240\n"
+        "Painting walls;;48;;m²;;320;;15360\n"
+        "Tiling floor;;52;;sqm;;950;;49400\n"
+        "Total;;;;;;;;83000\n", "separated.csv")
+    yield "two_different_tables", standard, separated, []
+
+    russian = csv_est(
+        "No;Наименование;Ед.;Кол.;Цена;Сумма\n"
+        "1;Шпаклевка стен;м2;48;380;18240\n"
+        "2;Покраска стен;м2;48;320;15360\n"
+        "3;Укладка плитки пола;м2;52;950;49400\n"
+        "Итого;;;;;83000\n", "russian.csv")
+    yield "translated_layout", standard, russian, []
+
+    missing_a = csv_est(
+        "No;Work item;Unit;Qty;Price;Amount\n"
+        "1;Wall putty;m2;48;380;18240\n"
+        "2;Wall priming;m2;48;85;4080\n"
+        "Total;;;;;22320\n", "missing_a.csv")
+    blank_price = csv_est(
+        "Description;;Qty;;Unit;;Rate;;Amount\n"
+        "Wall putty;;48;;sqm;;380;;18240\n"
+        "Wall priming;;48;;sqm;;;;4080\n"
+        "Total;;;;;;;;22320\n", "blank_price.csv")
+    yield "missing_price_in_table", missing_a, blank_price, ["duplicate", "missing_price"]
+
 
 def run():
     rows = []
     tp = fp = fn = 0
+    issue_count = None
     for name, est, other, expected in cases():
         report = analyze(est, PARAMS, other)
+        if name == "missing_price_in_table":
+            issue_count = len(report["table_issues"])
         got = sorted({f["code"] for f in report["flags"]})
         good = set(got) == set(expected)
         hit = set(got) & set(expected)
@@ -113,6 +166,23 @@ def run():
     precision = tp / (tp + fp) if tp + fp else 1.0
     recall = tp / (tp + fn) if tp + fn else 1.0
     f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
+
+    info = extract_object_info([
+        {"line": 1, "cells": ["S = 50 m2"]},
+        {"line": 2, "cells": ["Floor area"]},
+        {"line": 3, "cells": ["65 m2"]},
+    ])
+    checks = [
+        ("blank separator columns keep values aligned",
+         csv_est("No;Work item;Unit;;Qty;Price;Amount\n"
+                 "1;Wall putty;m2;48;380;18240\n"
+                 "2;Wall painting;m2;48;320;15360\n", "check.csv")
+         ["items"][0]["qty"] == 48.0),
+        ("currency and unit suffixes do not hide prices", to_num("380 RUB/m2") == 380.0),
+        ("table deficiency is listed explicitly", issue_count == 1),
+        ("object data recovered when form fields are empty",
+         info.get("floor_area", {}).get("value") == 50.0),
+    ]
 
     lines = [
         "# BidScan benchmark report", "",
@@ -126,7 +196,10 @@ def run():
               f"**F1 = {f1:.0%}**", "",
               "Flags `arithmetic`, `total`, `geometry` are proven errors; "
               "`duplicate`, `consumption`, `coefficient`, `missing_price` are clarifications. "
-              "`different_layout` verifies that same works in another table layout match cleanly."]
+              "The layout cases verify that blank separator columns, translated work names "
+              "and completely different table structures still compare by meaning.", "",
+              "Extra checks:", ""]
+    lines += [f"- {'PASS' if passed else 'FAIL'} — {label}" for label, passed in checks]
     text = "\n".join(lines)
     Path(__file__).with_name("benchmark_report.md").write_text(text, encoding="utf-8")
     print(text)
