@@ -71,7 +71,7 @@ def to_num(value):
     s = str(value).strip().replace("\u00a0", " ").replace(" ", "")
     if not s or s in ("-", "—", "–"):
         return None
-    s = re.sub(r"(?i)(rub|руб\.?|р\.|₽)", "", s)
+    s = re.sub(r"(?i)(rub|руб\.?|р\.|₽|usd|eur|€|£|\$)", "", s)
     match = re.match(r"^([-+]?\d+(?:[.,]\d+)?)", s)
     if not match:
         return None
@@ -79,6 +79,29 @@ def to_num(value):
         return float(match.group(1).replace(",", "."))
     except ValueError:
         return None
+
+
+_CURRENCY_PATTERNS = {
+    "USD": re.compile(r"(?i)(\bUSD\b|\$)"),
+    "EUR": re.compile(r"(?i)(\bEUR\b|€\s*\d|\d\s*€)"),
+    "RUB": re.compile(r"(?i)(\bRUB\b|\bрубл[а-я]*\b|\bруб\.?\b|₽\s*\d|\d\s*₽)"),
+}
+
+
+def detect_currency(text):
+    """Read the currency shown in the source; never convert values."""
+    s = str(text or "")
+    hits = []
+    for code, pattern in _CURRENCY_PATTERNS.items():
+        for match in pattern.finditer(s):
+            context = s[max(0, match.start() - 8):match.end() + 8]
+            # Excel references such as $D$2 are layout, not a currency sign.
+            if re.search(r"\$[A-Z]{1,3}\$", context):
+                continue
+            hits.append((match.start(), code))
+    if hits:
+        return min(hits)[1]
+    return "RUB"
 
 
 _CELL_REF_RE = re.compile(r"\$?([A-Z]{1,3})\$?([1-9]\d*)")
@@ -594,6 +617,7 @@ def fallback_parse(rows, meta):
     return {
         "items": items,
         "declared_total": declared_total,
+        "currency": detect_currency(" ".join(c for row in rows for c in row["cells"])),
         "source": "fallback",
         "raw_rows": rows,
         "format": meta.get("format", ""),
@@ -765,13 +789,15 @@ def _system_prompt():
         "as 'declared_total'. Do NOT derive a missing price from quantity and amount - leave it null. "
         "Blank columns between value columns are a normal layout feature: never describe them "
         "as missing data, an error or a problem, and do not add a note about them. "
+        "Read the currency symbol or code from the source and put it in 'currency' as RUB, USD or "
+        "EUR; if none is shown, use RUB. Never convert values between currencies. "
         "Use the original source row number for 'line'. Write 'name' as a short English work label; "
         "keep 'raw' as the original line text. Choose 'tag' only from this list: " + tags + ". "
         "Also extract object data if the source mentions floor area, ceiling height, number of "
         "rooms, bathrooms, perimeter or wall area. Use the English keys floor_area, "
         "ceiling_height, rooms, bathrooms, perimeter, wall_area; add a short 'evidence' string "
         "for each found value. Return ONLY one JSON object, without markdown, in this schema: "
-        '{"is_estimate": true, "declared_total": 123456, '
+        '{"is_estimate": true, "declared_total": 123456, "currency": "USD", '
         '"object_info": {"floor_area": {"value": 50, "evidence": "..."}}, '
         '"column_mapping": {"name": 1, "qty": 3, "unit": 2, "price": 4, "amount": 5}, '
         '"layout_notes": ["Header row at line 3 defines column meaning"], '
@@ -941,6 +967,11 @@ def llm_parse(rows=None, image_data=None, vision=False, fallback=None):
     declared_total = to_num(data.get("declared_total"))
     if fallback and fallback.get("declared_total") is not None:
         declared_total = fallback["declared_total"]
+    source_currency = detect_currency(" ".join(str(i.get("raw") or "")
+                                               for i in ai_items))
+    currency = (fallback or {}).get("currency") or source_currency
+    if vision and str(data.get("currency") or "").upper() in _CURRENCY_PATTERNS:
+        currency = str(data["currency"]).upper()
     if not _looks_like_estimate(items, declared_total):
         raise NotAnEstimate("Not enough work lines with numbers were recognised.")
 
@@ -965,6 +996,7 @@ def llm_parse(rows=None, image_data=None, vision=False, fallback=None):
     return {
         "items": items,
         "declared_total": declared_total,
+        "currency": currency,
         "source": "vision" if vision else "llm",
         "raw_rows": rows or [],
         "format": "image" if vision else (fallback or {}).get("format", "unknown"),

@@ -36,6 +36,17 @@ def xlsx_formula_est():
     return est
 
 
+def usd_estimate(changed=False):
+    """A dollar estimate: the symbol and suffix must survive into the report."""
+    first_amount = 19240 if changed else 18240
+    est = csv_est(
+        "No;Work item;Unit;Qty;Price USD;Amount USD\n"
+        f"1;Wall putty;m2;48;$380;${first_amount}\n"
+        "2;Wall painting;m2;48;$320;$15360\n"
+        "Total;;;;;$33600\n", "usd.csv")
+    return est
+
+
 def unrelated_pair():
     """Two valid tables with no shared work meaning."""
     a = csv_est(
@@ -165,6 +176,7 @@ def cases():
         "3;Укладка плитки пола;м2;52;950;49400\n"
         "Итого;;;;;83000\n", "russian.csv")
     yield "translated_layout", standard, russian, []
+    yield "usd_arithmetic", usd_estimate(True), None, ["arithmetic", "total"]
 
     unrelated_a, unrelated_b = unrelated_pair()
     yield "unrelated_estimates", unrelated_a, unrelated_b, []
@@ -255,8 +267,24 @@ def run():
         "Total;;;;;39360\n", "totals_b.csv")
     totals_report = analyze(totals_a, PARAMS, totals_b)
     totals_ok = (totals_report["summary"]["total_difference"] == 5760.0 and
+                 totals_report["summary"]["declared_totals"] == {"A": 33600.0, "B": 39360.0} and
                  sum(f["amount"] for f in totals_report["flags"]
                      if f["category"] == "fact") > 5760.0)
+    usd_report = analyze(usd_estimate(True), PARAMS)
+    usd_ok = (
+        usd_report["summary"]["currency"] == "USD" and
+        usd_report["summary"]["declared_totals"]["A"] == 33600.0 and
+        all("USD" in f["math"] and "RUB" not in f["math"]
+            for f in usd_report["flags"] if f["math"]) and
+        all("USD" in f["message"] and "RUB" not in f["message"]
+            for f in usd_report["flags"] if f["message"])
+    )
+    mixed_report = analyze(totals_a, PARAMS, usd_estimate())
+    mixed_ok = (
+        mixed_report["summary"]["comparison_stopped"] and
+        "different currencies" in mixed_report["summary"]["comparison_reason"] and
+        not [f for f in mixed_report["flags"] if f["code"] == "total_diff"]
+    )
     unrelated_a, unrelated_b = unrelated_pair()
     unrelated_report = analyze(unrelated_a, PARAMS, unrelated_b)
     unrelated_codes = {f["code"] for f in unrelated_report["flags"]}
@@ -284,6 +312,8 @@ def run():
          [i["amount"] for i in xlsx_formula_est()["items"]] == [18240.0, 15360.0]),
         ("top difference uses only the declared total difference", totals_ok),
         ("unrelated estimates stop before comparison", unrelated_ok),
+        ("dollar estimates are reported in USD", usd_ok),
+        ("mixed currencies stop before comparison", mixed_ok),
         ("currency and unit suffixes do not hide prices", to_num("380 RUB/m2") == 380.0),
         ("table deficiency is listed explicitly", issue_count == 1),
         ("object data recovered when form fields are empty",

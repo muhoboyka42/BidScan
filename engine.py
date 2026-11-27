@@ -13,6 +13,7 @@ from ontology import (PACKAGES, POSSIBLE_OVERLAPS, TAGS, WORK_SYNONYMS,
                       package_for_text, work_tokens, tag_label, units_compatible)
 
 FLAG_LIMIT = 16
+_CURRENCIES = ("RUB", "USD", "EUR")
 _NOT_COMPARABLE = ("These estimates are incorrectly prepared or not suitable for comparison. "
                    "Comparison was stopped.")
 _STOP_WORDS = {"work", "works", "the", "and", "for", "with", "under", "key", "turnkey",
@@ -32,11 +33,17 @@ def num(x):
         return str(x)
 
 
-def rub(x):
+def _currency(est):
+    code = str((est or {}).get("currency") or "RUB").upper()
+    return code if code in _CURRENCIES else "RUB"
+
+
+def rub(x, currency="RUB"):
     if x is None:
         return "—"
+    code = currency if currency in _CURRENCIES else "RUB"
     sign = "-" if x < 0 else ""
-    return sign + f"{abs(round(float(x))):,}".replace(",", " ") + " RUB"
+    return sign + f"{abs(round(float(x))):,}".replace(",", " ") + f" {code}"
 
 
 def pct(x):
@@ -72,6 +79,7 @@ def _item_name(it):
 
 def _arithmetic(est, items, label):
     flags = []
+    cur = _currency(est)
     for it in items:
         q, p, a = it.get("qty"), it.get("unit_price"), it.get("amount")
         if None in (q, p, a):
@@ -83,16 +91,16 @@ def _arithmetic(est, items, label):
         line = num(it.get("line"))
         unit = it.get("unit") or "unit"
         direction = "overstated" if diff > 0 else "understated"
-        math = (f"{num(q)} {unit} x {num(p)} RUB/{unit} = {rub(expected)}; "
-                f"the estimate shows {rub(a)}; {rub(a)} - {rub(expected)} = "
-                f"{rub(abs(diff))} {direction}.")
+        math = (f"{num(q)} {unit} x {num(p)} {cur}/{unit} = {rub(expected, cur)}; "
+                f"the estimate shows {rub(a, cur)}; {rub(a, cur)} - {rub(expected, cur)} = "
+                f"{rub(abs(diff), cur)} {direction}.")
         flags.append(_flag(
             "red", "arithmetic",
-            f"Line {line}: arithmetic error - {rub(abs(diff))}",
+            f"Line {line}: arithmetic error - {rub(abs(diff), cur)}",
             label, line, it.get("raw"), math,
             amount=max(diff, 0), math=math,
             question=(f"In line {line} ('{_item_name(it)}'): {math} "
-                      f"Where does the {rub(abs(diff))} difference come from?"),
+                      f"Where does the {rub(abs(diff), cur)} difference come from?"),
             message=(f"{_greeting()} In line {line} '{_item_name(it)}': {math} "
                      f"Could you please check the calculation and send a corrected estimate?"),
         ))
@@ -101,6 +109,7 @@ def _arithmetic(est, items, label):
 
 def _totals(est, items, label):
     declared = est.get("declared_total")
+    cur = _currency(est)
     if declared is None:
         return []
     if any(i.get("amount") is None for i in items):
@@ -111,20 +120,21 @@ def _totals(est, items, label):
     diff = round(float(declared) - summed, 2)
     if abs(diff) <= 1:
         return []
-    parts = " + ".join(rub(i["amount"]) for i in items)
-    math = (f"{parts} = {rub(summed)}; declared total is {rub(declared)}; "
-            f"{rub(declared)} - {rub(summed)} = {rub(diff)}.")
+    parts = " + ".join(rub(i["amount"], cur) for i in items)
+    math = (f"{parts} = {rub(summed, cur)}; declared total is {rub(declared, cur)}; "
+            f"{rub(declared, cur)} - {rub(summed, cur)} = {rub(diff, cur)}.")
     return [_flag(
-        "red", "total", f"Estimate total does not add up - {rub(abs(diff))}",
-        label, "TOTAL", f"Total: {rub(declared)}", math,
+        "red", "total", f"Estimate total does not add up - {rub(abs(diff), cur)}",
+        label, "TOTAL", f"Total: {rub(declared, cur)}", math,
         amount=max(diff, 0), math=math,
-        question=(f"{math} What else is included in the {rub(abs(diff))} difference?"),
+        question=(f"{math} What else is included in the {rub(abs(diff), cur)} difference?"),
         message=(f"{_greeting()} {math} Please clarify the total before we sign the contract."),
     )]
 
 
 def _geometry(est, items, label, geo):
     flags = []
+    cur = _currency(est)
     if not geo.get("available") or not geo.get("floor_area"):
         return flags
     for it in items:
@@ -146,7 +156,7 @@ def _geometry(est, items, label, geo):
             over = q - cap
             savings = over * (price or 0)
             calc = (f"Upper corridor ({cap_name}) = {num(cap)} {unit}. The line says {num(q)} {unit}. "
-                    f"Excess {num(over)} {unit} x {num(price)} RUB = {rub(savings)}. "
+                    f"Excess {num(over)} {unit} x {num(price)} {cur} = {rub(savings, cur)}. "
                     f"Floor area {num(geo['floor_area'])} m2, height {num(geo['height'])} m, "
                     f"walls: {geo['wall_source']} ({num(geo['wall_gross'])} m2).")
             flags.append(_flag(
@@ -276,6 +286,7 @@ _MISSING_CODES = {"unit_price": "price"}
 def _data_quality(est, label):
     """Observable gaps in the source table. Reported explicitly, never invented."""
     flags = []
+    cur = _currency(est)
     for it in est.get("items", []):
         missing_keys = [key for key, _, _ in _MISSING_LABELS
                         if it.get(key) is None or it.get(key) == ""]
@@ -289,7 +300,8 @@ def _data_quality(est, label):
                 f"not an overpayment claim. Without it we cannot {', '.join(impacts)}.")
         if it.get("qty") is not None and it.get("unit_price") is not None and it.get("amount") is None:
             expected = round(it["qty"] * it["unit_price"], 2)
-            calc += f" From the given quantity and price the amount would be {rub(expected)}, but the cell is empty."
+            calc += (f" From the given quantity and price the amount would be "
+                     f"{rub(expected, cur)}, but the cell is empty.")
         flags.append(_flag(
             "yellow", f"missing_{_MISSING_CODES.get(first, first)}",
             f"Line {line}: missing {', '.join(missing)}",
@@ -544,6 +556,7 @@ def _group_line(ga, gb):
 
 def _compare(a, b):
     flags = []
+    cur = _currency(a)
     comparison = {"matched": [], "only_a": [], "only_b": []}
     a_groups, b_groups = _groups(a), _groups(b)
     # A row "wall finishing package" versus three separate wall works is the
@@ -593,17 +606,17 @@ def _compare(a, b):
                 if abs(change) >= 25:
                     qa = ga["qty"] or 0
                     delta = (pb - pa) * qa
-                    calc = (f"{intro} Unit price: A {num(pa)} RUB/{unit}, B {num(pb)} RUB/{unit} "
-                            f"({pct(change)}, {rub(pb - pa)} per unit) x {num(qa)} {unit} = {rub(delta)}. "
+                    calc = (f"{intro} Unit price: A {num(pa)} {cur}/{unit}, B {num(pb)} {cur}/{unit} "
+                            f"({pct(change)}, {rub(pb - pa, cur)} per unit) x {num(qa)} {unit} = {rub(delta, cur)}. "
                             f"This is a price difference, not an overpayment claim.")
                     flags.append(_flag(
                         "fact", "price_diff", f"Price '{ga['label']}': {pct(change)}",
                         "A vs B", ", ".join(ga["lines"]), ga["items"][0].get("raw"), calc,
                         amount=abs(delta),
-                        question=(f"For '{ga['label']}' one estimate says {num(pa)} RUB/{unit} and the "
-                                  f"other {num(pb)} RUB/{unit}. What changed in the scope?"),
-                        message=(f"{_greeting()} For '{ga['label']}' the unit price is {num(pa)} RUB/{unit} "
-                                 f"in the first estimate and {num(pb)} RUB/{unit} in the second ({pct(change)}). "
+                        question=(f"For '{ga['label']}' one estimate says {num(pa)} {cur}/{unit} and the "
+                                  f"other {num(pb)} {cur}/{unit}. What changed in the scope?"),
+                        message=(f"{_greeting()} For '{ga['label']}' the unit price is {num(pa)} {cur}/{unit} "
+                                 f"in the first estimate and {num(pb)} {cur}/{unit} in the second ({pct(change)}). "
                                  f"Please explain what changed in the work or materials."),
                         extra={"tag": ga["tags"][0] if ga["tags"] else "", "delta": round(delta, 2)},
                     ))
@@ -615,7 +628,7 @@ def _compare(a, b):
                 if abs(change) >= 30:
                     delta = (qb - qa) * (pb or pa or 0)
                     calc = (f"{intro} Quantity: A {num(qa)} {unit}, B {num(qb)} {unit} ({pct(change)}). "
-                            f"At {num(pb or pa)} RUB/{unit} the difference is {rub(delta)}. "
+                            f"At {num(pb or pa)} {cur}/{unit} the difference is {rub(delta, cur)}. "
                             f"Dimensions were not changed by us, so the reason needs confirmation.")
                     flags.append(_flag(
                         "fact", "qty_diff", f"Quantity '{ga['label']}': changed by {pct(change)}",
@@ -634,25 +647,25 @@ def _compare(a, b):
             regrouped = package_match or len(ga["items"]) != len(gb["items"])
             if regrouped or not (price_flag or qty_flag):
                 delta = tb - ta
-                calc = (f"{intro} Line total: A {rub(ta)}, B {rub(tb)} - {rub(delta)} "
+                calc = (f"{intro} Line total: A {rub(ta, cur)}, B {rub(tb, cur)} - {rub(delta, cur)} "
                         f"({pct(delta / ta * 100)}). The layout of the two estimates differs, so the "
                         f"grouped totals are compared instead of identical row numbers.")
                 flags.append(_flag(
-                    "fact", "group_total_diff", f"Line total '{ga['label']}': {rub(abs(delta))}",
+                    "fact", "group_total_diff", f"Line total '{ga['label']}': {rub(abs(delta), cur)}",
                     "A vs B", ", ".join(ga["lines"]), ga["items"][0].get("raw"), calc,
                     amount=abs(delta),
-                    question=f"For '{ga['label']}' the grouped total changed by {rub(abs(delta))}. What was recalculated?",
-                    message=(f"{_greeting()} For '{ga['label']}' the first estimate totals {rub(ta)} and the "
-                             f"second {rub(tb)}. The tables are structured differently, so please explain "
-                             f"how the {rub(abs(delta))} difference was calculated."),
+                    question=f"For '{ga['label']}' the grouped total changed by {rub(abs(delta), cur)}. What was recalculated?",
+                    message=(f"{_greeting()} For '{ga['label']}' the first estimate totals {rub(ta, cur)} and the "
+                             f"second {rub(tb, cur)}. The tables are structured differently, so please explain "
+                             f"how the {rub(abs(delta), cur)} difference was calculated."),
                     extra={"delta": round(delta, 2)},
                 ))
 
     for group in only_b:
         it = group["items"][0]
         calc = (f"'{group['label']}' appears only in estimate B (lines {', '.join(group['lines'])}): "
-                f"{num(group['qty'])} {group['unit']} x {num(group['price'])} RUB = "
-                f"{rub(group['amount'])}. It may be a renamed or regrouped line, so please clarify.")
+                f"{num(group['qty'])} {group['unit']} x {num(group['price'])} {cur} = "
+                f"{rub(group['amount'], cur)}. It may be a renamed or regrouped line, so please clarify.")
         flags.append(_flag(
             "yellow", "new_item", f"New line: '{group['label']}'",
             "B", ", ".join(group["lines"]), it.get("raw"), calc,
@@ -664,7 +677,7 @@ def _compare(a, b):
     for group in only_a:
         it = group["items"][0]
         calc = (f"'{group['label']}' was in estimate A (lines {', '.join(group['lines'])}, "
-                f"{rub(group['amount'])}) but no matching line was found in B. It may have been "
+                f"{rub(group['amount'], cur)}) but no matching line was found in B. It may have been "
                 f"renamed or included in another item.")
         flags.append(_flag(
             "yellow", "missing_item", f"Line disappeared: '{group['label']}'",
@@ -679,14 +692,15 @@ def _compare(a, b):
         delta = float(tb) - float(ta)
         if abs(delta) >= 1000:
             change = delta / float(ta) * 100
-            calc = (f"Declared totals: A {rub(ta)}, B {rub(tb)}. Difference {rub(delta)} ({pct(change)}). "
+            calc = (f"Declared totals: A {rub(ta, cur)}, B {rub(tb, cur)}. "
+                    f"Difference {rub(delta, cur)} ({pct(change)}). "
                     f"This is a fact of difference, not a savings claim.")
             flags.append(_flag(
-                "fact", "total_diff", f"Estimate total differs by {rub(abs(delta))}",
+                "fact", "total_diff", f"Estimate total differs by {rub(abs(delta), cur)}",
                 "A vs B", "TOTAL", "", calc, amount=abs(delta),
-                question=f"The declared totals differ by {rub(abs(delta))}. What was recalculated?",
-                message=(f"{_greeting()} The first total is {rub(ta)} and the second is {rub(tb)}. "
-                         f"Please attach an explanation of the {rub(abs(delta))} recalculation."),
+                question=f"The declared totals differ by {rub(abs(delta), cur)}. What was recalculated?",
+                message=(f"{_greeting()} The first total is {rub(ta, cur)} and the second is {rub(tb, cur)}. "
+                         f"Please attach an explanation of the {rub(abs(delta), cur)} recalculation."),
             ))
     comparison["only_a"] = [{"label": g["label"], "lines": g["lines"],
                              "amount": g["amount"]} for g in only_a]
@@ -726,6 +740,7 @@ def analyze(a, params, b=None, warnings=None, param_sources=None):
     warnings = list(warnings or [])
     sources = param_sources or {}
     geo = geometry(params)
+    cur_a, cur_b = _currency(a), _currency(b)
     for note in geo.get("notes", []):
         if note not in warnings:
             warnings.append(note)
@@ -745,17 +760,27 @@ def analyze(a, params, b=None, warnings=None, param_sources=None):
 
     comparison = {"status": "not_run"}
     comparison_stopped = False
-    if b:
+    stop_reason = ""
+    if b and cur_a != cur_b:
+        comparison_stopped = True
+        stop_reason = (f"The estimates use different currencies (A: {cur_a}, B: {cur_b}); "
+                       "comparison was stopped.")
+        warnings.append(stop_reason)
+        comparison = {
+            "status": "not_comparable", "reason": stop_reason,
+            "matched": [], "only_a": [], "only_b": [],
+        }
+    elif b:
         if _related_estimates(a, b):
             comparison_flags, comparison = _compare(a, b)
             flags += comparison_flags
             comparison["status"] = "compared"
         else:
             comparison_stopped = True
-            warnings.append(_NOT_COMPARABLE)
+            stop_reason = _NOT_COMPARABLE
+            warnings.append(stop_reason)
             comparison = {
-                "status": "not_comparable",
-                "reason": _NOT_COMPARABLE,
+                "status": "not_comparable", "reason": stop_reason,
                 "matched": [], "only_a": [], "only_b": [],
             }
 
@@ -775,11 +800,11 @@ def analyze(a, params, b=None, warnings=None, param_sources=None):
 
     missing_count = len(quality_flags)
     calculation_errors = round(sum(f["amount"] for f in flags if f["category"] == "red"), 2)
-    # The top card shows only the difference between the declared totals.
-    # Price and quantity differences are details below, not an extra sum on
-    # top of the total difference.
-    total_difference = round(next(
-        (f["amount"] for f in flags if f["code"] == "total_diff"), 0.0), 2)
+    # The top card comes from the declared totals themselves, not from the
+    # visible flag list. A long report can hide flags, but the totals remain.
+    total_a = float(a.get("declared_total") or 0) if a else 0.0
+    total_b = float(b.get("declared_total") or 0) if b else 0.0
+    total_difference = round(abs(total_b - total_a), 2) if b else 0.0
     counts = {
         "red": sum(1 for f in flags if f["category"] == "red"),
         "fact": sum(1 for f in flags if f["category"] == "fact"),
@@ -799,11 +824,15 @@ def analyze(a, params, b=None, warnings=None, param_sources=None):
         "summary": {
             "calculation_errors": calculation_errors,
             "total_difference": total_difference,
+            "declared_totals": {"A": total_a, "B": total_b if b else None},
+            "currency": cur_a,
+            "currency_a": cur_a,
+            "currency_b": cur_b if b else "",
             "counts": counts,
             "hidden": hidden,
             "has_comparison": bool(b),
             "comparison_stopped": comparison_stopped,
-            "comparison_reason": (_NOT_COMPARABLE if comparison_stopped else ""),
+            "comparison_reason": stop_reason,
             "table_issues": missing_count,
         },
         "parameters": _parameters(params, sources, geo),
@@ -883,6 +912,7 @@ def _public_est(est):
     return {
         "source": est.get("source"),
         "declared_total": est.get("declared_total"),
+        "currency": _currency(est),
         "object_info": est.get("object_info", {}),
         "layout_notes": est.get("layout_notes", []),
         "column_mapping": est.get("column_mapping", {}),

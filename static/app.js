@@ -7,9 +7,10 @@ function esc(s) {
   ));
 }
 
-function money(n) {
+function money(n, currency = 'RUB') {
   if (n === null || n === undefined) return '—';
-  return Math.round(n).toLocaleString('en-US') + ' RUB';
+  const cur = ['RUB', 'USD', 'EUR'].includes(currency) ? currency : 'RUB';
+  return Math.round(n).toLocaleString('en-US') + ' ' + cur;
 }
 
 function newUserId() {
@@ -176,10 +177,10 @@ function render(report, entry = null) {
   const totalFlag = (state.report.flags || []).find(f => f.code === 'total_diff');
   const totalDelta = s.total_difference ?? (totalFlag ? totalFlag.amount : 0);
   $('summary').innerHTML = `
-    <div class="card red"><div class="value">${money(s.calculation_errors ?? (legacyAmountKey ? s[legacyAmountKey] : 0))}</div><div class="label">calculation errors — ask for a correction</div></div>
+    <div class="card red"><div class="value">${money(s.calculation_errors ?? (legacyAmountKey ? s[legacyAmountKey] : 0), s.currency)}</div><div class="label">calculation errors — ask for a correction</div></div>
     ${stopped
-      ? '<div class="card blue"><div class="value">—</div><div class="label">comparison stopped — estimates are not suitable</div></div>'
-      : `<div class="card blue"><div class="value">${money(totalDelta)}</div><div class="label">difference between estimate totals — ask for the reason</div></div>`}
+      ? `<div class="card blue"><div class="value">—</div><div class="label">${esc(stopReason)}</div></div>`
+      : `<div class="card blue"><div class="value">${money(totalDelta, s.currency)}</div><div class="label">difference between estimate totals (${esc(s.currency || 'RUB')}) — ask for the reason</div></div>`}
     <div class="card"><div class="value">${s.counts.red + s.counts.fact + s.counts.yellow}</div><div class="label">found: ${s.counts.red} errors · ${s.counts.fact} differences · ${s.counts.yellow} questions</div></div>
     ${quality}
     ${s.hidden ? `<div class="card"><div class="value">+${s.hidden}</div><div class="label">more findings (only the most important are shown)</div></div>` : ''}`;
@@ -255,7 +256,7 @@ function renderRecovered(parameters) {
 }
 
 function flagHtml(f) {
-  const amt = f.amount ? `<div class="flag-amount">${money(f.amount)}</div>` : '';
+  const amt = f.amount ? `<div class="flag-amount">${money(f.amount, state.report.summary?.currency)}</div>` : '';
   return `<div class="flag ${f.category}" data-id="${f.id}">
     <div class="flag-top"><div class="flag-title">${esc(f.title)}</div>${amt}</div>
     <div class="flag-meta">${esc(f.estimate)} · line ${esc(f.line)}</div>
@@ -276,15 +277,16 @@ function renderTabs() {
 
 function renderTable() {
   const est = state.report.estimates && state.report.estimates[state.activeEst];
+  const cur = est?.currency || state.report.summary?.currency || 'RUB';
   const thead = document.querySelector('#itemsTable thead');
   const tbody = document.querySelector('#itemsTable tbody');
   if (!est) { thead.innerHTML = ''; tbody.innerHTML = ''; return; }
-  thead.innerHTML = '<tr><th>No.</th><th>Work item (recognised line)</th><th class="num">Qty</th><th class="num">Price</th><th class="num">Amount</th></tr>';
+  thead.innerHTML = `<tr><th>No.</th><th>Work item (recognised line)</th><th class="num">Qty</th><th class="num">Price (${esc(cur)})</th><th class="num">Amount (${esc(cur)})</th></tr>`;
   tbody.innerHTML = est.items.map(it => `<tr data-line="${esc(it.line)}" title="${esc(it.raw)}">
     <td>${esc(it.line)}</td><td>${esc(it.display_name || it.name)}</td>
     <td class="num ${it.qty === null ? 'missing-value' : ''}">${it.qty === null ? '—' : esc(it.qty)}${it.qty === null ? '' : ' ' + esc(it.unit || '')}</td>
-    <td class="num ${it.unit_price === null ? 'missing-value' : ''}">${it.unit_price === null ? 'MISSING' : money(it.unit_price)}</td>
-    <td class="num ${it.amount === null ? 'missing-value' : ''}">${it.amount === null ? 'MISSING' : money(it.amount)}</td>
+    <td class="num ${it.unit_price === null ? 'missing-value' : ''}">${it.unit_price === null ? 'MISSING' : money(it.unit_price, cur)}</td>
+    <td class="num ${it.amount === null ? 'missing-value' : ''}">${it.amount === null ? 'MISSING' : money(it.amount, cur)}</td>
   </tr>`).join('');
   tbody.querySelectorAll('tr').forEach(tr => tr.addEventListener('click', () => {
     const line = tr.dataset.line;
@@ -345,6 +347,7 @@ function displayValue(value, suffix = '') {
 
 function fullTableHtml(label, est) {
   const rows = rowsForEst(est);
+  const cur = est?.currency || state.report.summary?.currency || 'RUB';
   const body = rows.map(r => {
     const p = r.parsed;
     const cells = r.cells.map(c => c === '' ? '<span class="blank-cell">·</span>' : esc(c))
@@ -354,14 +357,14 @@ function fullTableHtml(label, est) {
       <td class="orig-cells">${cells || '<span class="blank-cell">—</span>'}</td>
       <td>${p ? esc(p.display_name || p.name || '—') : '<span class="row-note">not a work line</span>'}</td>
       <td class="num">${p ? displayValue(p.qty, p.unit || '') : '—'}</td>
-      <td class="num">${p && p.unit_price !== null && p.unit_price !== undefined ? money(p.unit_price) : '—'}</td>
-      <td class="num">${p && p.amount !== null && p.amount !== undefined ? money(p.amount) : '—'}</td>
+      <td class="num">${p && p.unit_price !== null && p.unit_price !== undefined ? money(p.unit_price, cur) : '—'}</td>
+      <td class="num">${p && p.amount !== null && p.amount !== undefined ? money(p.amount, cur) : '—'}</td>
     </tr>`;
   }).join('');
   return `<div class="full-est">
     <h4>Estimate ${esc(label)} · ${rows.length} source row(s)</h4>
     <div class="table-wrap full-table-wrap"><table class="full-table">
-      <thead><tr><th>Line</th><th>Original row, every cell</th><th>Recognised work</th><th class="num">Qty</th><th class="num">Unit price</th><th class="num">Amount</th></tr></thead>
+      <thead><tr><th>Line</th><th>Original row, every cell</th><th>Recognised work</th><th class="num">Qty</th><th class="num">Unit price (${esc(cur)})</th><th class="num">Amount (${esc(cur)})</th></tr></thead>
       <tbody>${body}</tbody>
     </table></div>
   </div>`;
@@ -399,7 +402,7 @@ function selectFlag(id) {
     <div class="calc">${esc(f.calc)}</div>
     ${f.math ? `<div class="math-note"><b>Math:</b> ${esc(f.math)}</div>` : ''}
     ${f.raw ? `<div class="raw-line">Source line: ${esc(f.raw)}</div>` : ''}
-    ${f.amount ? `<div class="conf-row">Amount: <b>${money(f.amount)}</b>${f.category === 'red' ? ' — you can ask for a correction' : ' — a question, not an error claim'}</div>` : ''}
+    ${f.amount ? `<div class="conf-row">Amount: <b>${money(f.amount, state.report.summary?.currency)}</b>${f.category === 'red' ? ' — you can ask for a correction' : ' — a question, not an error claim'}</div>` : ''}
     <h4>What to ask</h4>
     <div class="message">${esc(f.question)}</div>
     <h4>Message draft for the contractor</h4>

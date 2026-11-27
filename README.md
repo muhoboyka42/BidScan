@@ -56,7 +56,9 @@ replaced with a working ARK key. To switch providers, only change
    works. Blank or shifted columns do not shift the values. If two estimates
    share no recognisable work meaning, the comparison stops safely and the
    report says that the estimates are incorrectly prepared or not suitable
-   for comparison.
+   for comparison. The currency shown in the source (RUB, USD or EUR) is used
+   in every figure and message; values are never converted, and mixed
+   currencies stop the comparison.
 4. **Four states are shown separately:**
    - *Calculation errors* (red) — arithmetic, broken totals, geometric impossibility;
    - *Estimate differences* (blue) — price, quantity or grouped-total changes,
