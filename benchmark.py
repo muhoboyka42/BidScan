@@ -5,6 +5,9 @@ deterministic engine finds that defect (and does not invent others).
 """
 from copy import deepcopy
 from pathlib import Path
+import io
+
+import openpyxl
 
 from engine import analyze
 from parser import extract_object_info, parse_estimate, to_num
@@ -16,6 +19,20 @@ PARAMS = {"floor_area": 50, "ceiling_height": 2.7, "rooms": 2,
 def csv_est(text, filename):
     """Parse a CSV the same way as the web app, without AI."""
     est, _ = parse_estimate(text.encode("utf-8"), filename, use_ai=False)
+    return est
+
+
+def xlsx_formula_est():
+    """An XLSX whose Amount cells are formulas with no cached result."""
+    book = openpyxl.Workbook()
+    sheet = book.active
+    sheet.append(["No", "Work", "Unit", "Qty", "Price", "Amount"])
+    sheet.append([1, "Wall putty", "m2", 48, 380, "=D2*E2"])
+    sheet.append([2, "Wall painting", "m2", 48, 320, "=ROUND(D3*E3,2)"])
+    sheet.append(["Total", "", "", "", "", "=SUM(F2:F3)"])
+    stream = io.BytesIO()
+    book.save(stream)
+    est, _ = parse_estimate(stream.getvalue(), "formula.xlsx", use_ai=False)
     return est
 
 
@@ -200,12 +217,29 @@ def run():
         "missing_mapping" not in [f["code"] for f in full_report["flags"]]
     )
 
+    shifted_amount = csv_est(
+        "No;Work item;Unit;Qty;Price;;Amount\n"
+        "1;Wall putty;m2;48;380;;;19240\n"
+        "2;Wall painting;m2;48;320;;;15360\n", "shifted.csv")
+    missing_amount = csv_est(
+        "No;Work item;Unit;Qty;Price;Amount\n"
+        "1;Wall putty;m2;48;380;\n"
+        "2;Wall painting;m2;48;320;\n", "missing_amount.csv")
+
     checks = [
         ("blank separator columns keep values aligned",
          csv_est("No;Work item;Unit;;Qty;Price;Amount\n"
                  "1;Wall putty;m2;48;380;18240\n"
                  "2;Wall painting;m2;48;320;15360\n", "check.csv")
          ["items"][0]["qty"] == 48.0),
+        ("amount cell is read even when a blank column is inserted before it",
+         [i["amount"] for i in shifted_amount["items"]] == [19240.0, 15360.0]),
+        ("a genuinely empty amount cell is still reported",
+         all(i["amount"] is None for i in missing_amount["items"]) and
+         any(f["code"] == "missing_amount"
+             for f in analyze(missing_amount, PARAMS)["flags"])),
+        ("Excel amount formulas are read without cached values",
+         [i["amount"] for i in xlsx_formula_est()["items"]] == [18240.0, 15360.0]),
         ("currency and unit suffixes do not hide prices", to_num("380 RUB/m2") == 380.0),
         ("table deficiency is listed explicitly", issue_count == 1),
         ("object data recovered when form fields are empty",

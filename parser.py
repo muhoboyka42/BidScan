@@ -5,6 +5,7 @@ reconciled against the original cells using the header mapping, so blank
 separator columns and completely different layouts cannot shift the data.
 Python in engine.py remains the single source of all figures.
 """
+import ast
 import base64
 import csv
 import difflib
@@ -40,6 +41,7 @@ PARAM_KEYS = ("floor_area", "ceiling_height", "rooms", "bathrooms", "perimeter",
 ROLE_ORDER = (("price", PRICE_KW), ("amount", AMOUNT_KW), ("qty", QTY_KW),
               ("unit", UNIT_KW), ("name", NAME_KW))
 FIELD_ROLE = {"qty": "qty", "unit": "unit", "unit_price": "price", "amount": "amount"}
+_ROLE_SEQUENCE = ("name", "unit", "qty", "price", "amount")
 
 
 class AIUnavailable(Exception):
@@ -79,6 +81,94 @@ def to_num(value):
         return None
 
 
+_CELL_REF_RE = re.compile(r"\$?([A-Z]{1,3})\$?([1-9]\d*)")
+
+
+def _column_number(letters):
+    number = 0
+    for char in letters.upper():
+        number = number * 26 + (ord(char) - 64)
+    return number - 1
+
+
+def _column_letters(number):
+    text = ""
+    value = number + 1
+    while value:
+        value, rest = divmod(value - 1, 26)
+        text = chr(65 + rest) + text
+    return text
+
+
+def _ref_value(grid, letters, row_text):
+    row = int(row_text)
+    col = _column_number(letters)
+    if 1 <= row <= len(grid) and 0 <= col < len(grid[row - 1]):
+        return to_num(grid[row - 1][col])
+    return None
+
+
+def _expand_sum_ranges(expr):
+    """Turn SUM(A1:B2) into a plain addition before safe evaluation."""
+    def replace(match):
+        refs = []
+        for part in match.group(1).split(","):
+            part = part.strip()
+            if ":" in part:
+                start, end = part.split(":", 1)
+                m1 = _CELL_REF_RE.fullmatch(start.replace("$", ""))
+                m2 = _CELL_REF_RE.fullmatch(end.replace("$", ""))
+                if not m1 or not m2:
+                    return "0"
+                c1, r1 = _column_number(m1.group(1)), int(m1.group(2))
+                c2, r2 = _column_number(m2.group(1)), int(m2.group(2))
+                for row in range(min(r1, r2), max(r1, r2) + 1):
+                    for col in range(min(c1, c2), max(c1, c2) + 1):
+                        refs.append(f"{_column_letters(col)}{row}")
+            else:
+                ref = _CELL_REF_RE.fullmatch(part.replace("$", ""))
+                if ref:
+                    refs.append(f"{_column_letters(_column_number(ref.group(1)))}{int(ref.group(2))}")
+        return "(" + "+".join(refs) + ")" if refs else "0"
+
+    return re.sub(r"(?i)\bSUM\(([^()]*)\)", replace, expr)
+
+
+def _eval_excel_formula(formula, grid):
+    """Read a formula cell deterministically; never guess from thin air."""
+    expr = str(formula or "").strip()
+    if not expr.startswith("="):
+        return None
+    expr = _expand_sum_ranges(expr[1:].replace(" ", ""))
+
+    def replace_ref(match):
+        value = _ref_value(grid, match.group(1), match.group(2))
+        return repr(value) if value is not None else "0"
+
+    expr = _CELL_REF_RE.sub(replace_ref, expr)
+    expr = re.sub(r"(?i)\bROUND\(", "round(", expr)
+    expr = re.sub(r"(?i)\bABS\(", "abs(", expr)
+    try:
+        tree = ast.parse(expr, mode="eval")
+    except SyntaxError:
+        return None
+    allowed = (ast.Expression, ast.BinOp, ast.UnaryOp, ast.Constant, ast.Call,
+               ast.Name, ast.Load, ast.Add, ast.Sub, ast.Mult, ast.Div,
+               ast.USub, ast.UAdd)
+    for node in ast.walk(tree):
+        if not isinstance(node, allowed):
+            return None
+        if isinstance(node, ast.Call) and not (
+                isinstance(node.func, ast.Name) and node.func.id in ("round", "abs")):
+            return None
+    try:
+        value = eval(compile(tree, "<excel-formula>", "eval"),
+                     {"__builtins__": {}}, {"round": round, "abs": abs})
+    except Exception:
+        return None
+    return to_num(value)
+
+
 def _detect_delimiter(text):
     sample = "\n".join(text.splitlines()[:12])
     counts = {d: sample.count(d) for d in (";", ",", "\t", "|")}
@@ -114,14 +204,30 @@ def read_table(data, filename):
         meta = {"format": "csv", "delimiter": delim}
     elif ext == ".xlsx":
         try:
-            wb = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
-            ws = wb.active
-            for i, row in enumerate(ws.iter_rows(values_only=True), start=1):
-                cells = ["" if c is None else str(c).strip() for c in row]
+            wb_values = openpyxl.load_workbook(io.BytesIO(data), read_only=True,
+                                               data_only=True)
+            wb_formulas = openpyxl.load_workbook(io.BytesIO(data), read_only=True,
+                                                 data_only=False)
+            ws_values = wb_values.active
+            ws_formulas = wb_formulas.active
+            grid = [["" if c is None else c for c in row]
+                    for row in ws_values.iter_rows(values_only=True)]
+            for i, row in enumerate(ws_formulas.iter_rows(values_only=True), start=1):
+                source = grid[i - 1] if i <= len(grid) else []
+                cells = []
+                for ci, raw in enumerate(row):
+                    value = source[ci] if ci < len(source) else None
+                    if (value is None or value == "") and isinstance(raw, str) \
+                            and raw.startswith("="):
+                        value = _eval_excel_formula(raw, grid)
+                        if value is not None and ci < len(source):
+                            source[ci] = value
+                    cells.append("" if value is None else str(value).strip())
                 while cells and cells[-1] == "":
                     cells.pop()
                 rows.append({"line": i, "cells": cells})
-            wb.close()
+            wb_values.close()
+            wb_formulas.close()
         except Exception as exc:
             raise NotAnEstimate(f"Could not read the XLSX file: {exc}")
         meta = {"format": "xlsx"}
@@ -281,6 +387,9 @@ def _mapping_variants(mapping, compact_mapping, separators):
     seen = set()
 
     def add(candidate):
+        positions = list(candidate.values())
+        if len(positions) != len(set(positions)):
+            return
         key = tuple(sorted((role, ci) for role, ci in candidate.items()))
         if key not in seen:
             seen.add(key)
@@ -289,7 +398,7 @@ def _mapping_variants(mapping, compact_mapping, separators):
     add(mapping)
     if compact_mapping:
         add(compact_mapping)
-    if separators and len(separators) <= 12 and mapping:
+    if separators and len(separators) <= 6 and mapping:
         for mask in range(1 << len(separators)):
             dropped = [s for i, s in enumerate(separators) if mask & (1 << i)]
             shifted = {}
@@ -297,6 +406,43 @@ def _mapping_variants(mapping, compact_mapping, separators):
                 shifted[role] = ci - sum(1 for s in dropped if s < ci)
             add(shifted)
     return variants
+
+
+def _expand_variants(base_variants, max_shift=3):
+    """Allow a blank column to appear before any later column in a data row.
+
+    A single extra empty cell before, for example, the Amount column moves
+    Amount one position right while Quantity and Price stay where they were.
+    Shifting the matching suffix of the header roles covers that case (and
+    the reverse one) without deriving any value that is not in the source.
+    """
+    variants = []
+    seen = set()
+
+    def add(candidate):
+        positions = list(candidate.values())
+        if len(positions) != len(set(positions)):
+            return
+        key = tuple(sorted((role, ci) for role, ci in candidate.items()))
+        if key not in seen:
+            seen.add(key)
+            variants.append(dict(candidate))
+
+    for base in base_variants:
+        add(base)
+        active = [role for role in _ROLE_SEQUENCE if role in base]
+        for start in range(len(active)):
+            for delta in range(1, max_shift + 1):
+                for sign in (1, -1):
+                    candidate = dict(base)
+                    for role in active[start:]:
+                        ci = candidate[role] + sign * delta
+                        if ci < 0 or ci > 40:
+                            break
+                        candidate[role] = ci
+                    else:
+                        add(candidate)
+    return variants[:2000]
 
 
 def _fields_for_mapping(cells, active):
@@ -337,6 +483,12 @@ def _field_score(fields):
     return score
 
 
+def _mapping_distance(active, reference):
+    """Small penalty for moving columns away from the header positions."""
+    return sum(abs(active[role] - ci) for role, ci in reference.items()
+               if role in active)
+
+
 def _fields_from_row(cells, mapping, header_width=0, compact_mapping=None,
                      compact_width=0, candidate_mappings=None):
     """Read fields by semantic column role. Empty mapped cells stay empty.
@@ -371,9 +523,11 @@ def _fields_from_row(cells, mapping, header_width=0, compact_mapping=None,
     best, best_score = None, None
     for active in candidates:
         fields = _fields_for_mapping(cells, active)
-        score = _field_score(fields)
+        score = _field_score(fields) - 0.12 * _mapping_distance(active, mapping)
         if best is None or score > best_score:
             best, best_score = fields, score
+    # A recovered amount still has to come from an original cell; no value is
+    # calculated here. The lowest score only means the row needs a question.
     best["uncertain"] = best_score < 2
     return best
 
@@ -392,7 +546,7 @@ def fallback_parse(rows, meta):
         compact_width = len(active)
         positions = {original: pos for pos, original in enumerate(active)}
         compact_mapping = {role: positions[ci] for role, ci in mapping.items() if ci in positions}
-    candidates = _mapping_variants(mapping, compact_mapping, separators)
+    candidates = _expand_variants(_mapping_variants(mapping, compact_mapping, separators))
     items = []
     declared_total = None
     start = (header[0] + 1) if header else 0

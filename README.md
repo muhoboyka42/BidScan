@@ -40,8 +40,11 @@ replaced with a working ARK key. To switch providers, only change
    money, deriving missing prices or making accusations. For tables, every
    number it returns is reconciled against the original cells: if a model
    swaps row numbers, invents a price or adds a `Total` row as work, the local
-   parser wins. Blank separator columns are mapped by header name and removed
-   from compact data rows, so values cannot shift sideways.
+   parser wins. Blank separator columns are mapped by header name; if a data
+   row inserts an extra blank cell before Quantity, Price or Amount, the column
+   map realigns from the original cells. Excel Amount formulas are evaluated
+   deterministically even when the file has no cached result, so a visible
+   Amount is never mistaken for a missing field.
 2. **Python is the only source of figures.** `engine.py` checks line arithmetic,
    totals, geometry corridors, material rates, possible overlaps and missing
    fields. Every arithmetic finding carries the formula and the difference in
