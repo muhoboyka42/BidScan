@@ -285,6 +285,23 @@ def run():
         "different currencies" in mixed_report["summary"]["comparison_reason"] and
         not [f for f in mixed_report["flags"] if f["code"] == "total_diff"]
     )
+    price_a = csv_est(
+        "No;Work item;Unit;Qty;Price;Amount\n"
+        "1;Wall putty;m2;10;10;100\n"
+        "2;Wall painting;m2;10;10;100\n"
+        "Total;;;;;200\n", "price_a.csv")
+    price_b = csv_est(
+        "No;Work item;Unit;Qty;Price;Amount\n"
+        "1;Wall putty;m2;10;20;200\n"
+        "2;Wall painting;m2;10;10;100\n"
+        "Total;;;;;300\n", "price_b.csv")
+    price_report = analyze(price_a, PARAMS, price_b)
+    blue_titles = [f["title"] for f in price_report["flags"] if f["category"] == "fact"]
+    blue_rows_ok = (
+        any("10 RUB/m2 -> 20 RUB/m2" in t and "100.0 % higher" in t
+            for t in blue_titles) and
+        all("->" in t and ("higher" in t or "lower" in t) for t in blue_titles)
+    )
     unrelated_a, unrelated_b = unrelated_pair()
     unrelated_report = analyze(unrelated_a, PARAMS, unrelated_b)
     unrelated_codes = {f["code"] for f in unrelated_report["flags"]}
@@ -314,6 +331,7 @@ def run():
         ("unrelated estimates stop before comparison", unrelated_ok),
         ("dollar estimates are reported in USD", usd_ok),
         ("mixed currencies stop before comparison", mixed_ok),
+        ("blue rows show both prices and the percentage change", blue_rows_ok),
         ("currency and unit suffixes do not hide prices", to_num("380 RUB/m2") == 380.0),
         ("table deficiency is listed explicitly", issue_count == 1),
         ("object data recovered when form fields are empty",

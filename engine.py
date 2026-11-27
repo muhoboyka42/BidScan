@@ -50,6 +50,11 @@ def pct(x):
     return f"{x:+.1f} %".replace("-", "−")
 
 
+def change_label(x):
+    direction = "higher" if x >= 0 else "lower"
+    return f"{abs(x):.1f} % {direction}"
+
+
 def _flag(category, code, title, estimate, line, raw, calc, amount=0.0,
           math="", question="", message="", extra=None):
     return {
@@ -610,7 +615,9 @@ def _compare(a, b):
                             f"({pct(change)}, {rub(pb - pa, cur)} per unit) x {num(qa)} {unit} = {rub(delta, cur)}. "
                             f"This is a price difference, not an overpayment claim.")
                     flags.append(_flag(
-                        "fact", "price_diff", f"Price '{ga['label']}': {pct(change)}",
+                        "fact", "price_diff",
+                        f"Price '{ga['label']}': {num(pa)} {cur}/{unit} -> "
+                        f"{num(pb)} {cur}/{unit} ({change_label(change)})",
                         "A vs B", ", ".join(ga["lines"]), ga["items"][0].get("raw"), calc,
                         amount=abs(delta),
                         question=(f"For '{ga['label']}' one estimate says {num(pa)} {cur}/{unit} and the "
@@ -631,7 +638,9 @@ def _compare(a, b):
                             f"At {num(pb or pa)} {cur}/{unit} the difference is {rub(delta, cur)}. "
                             f"Dimensions were not changed by us, so the reason needs confirmation.")
                     flags.append(_flag(
-                        "fact", "qty_diff", f"Quantity '{ga['label']}': changed by {pct(change)}",
+                        "fact", "qty_diff",
+                        f"Quantity '{ga['label']}': {num(qa)} {unit} -> "
+                        f"{num(qb)} {unit} ({change_label(change)})",
                         "A vs B", ", ".join(ga["lines"]), ga["items"][0].get("raw"), calc,
                         amount=abs(delta),
                         question=(f"Quantity for '{ga['label']}' changed from {num(qa)} to {num(qb)} {unit}. Why?"),
@@ -651,7 +660,9 @@ def _compare(a, b):
                         f"({pct(delta / ta * 100)}). The layout of the two estimates differs, so the "
                         f"grouped totals are compared instead of identical row numbers.")
                 flags.append(_flag(
-                    "fact", "group_total_diff", f"Line total '{ga['label']}': {rub(abs(delta), cur)}",
+                    "fact", "group_total_diff",
+                    f"Line total '{ga['label']}': {rub(ta, cur)} -> {rub(tb, cur)} "
+                    f"({change_label(delta / ta * 100)})",
                     "A vs B", ", ".join(ga["lines"]), ga["items"][0].get("raw"), calc,
                     amount=abs(delta),
                     question=f"For '{ga['label']}' the grouped total changed by {rub(abs(delta), cur)}. What was recalculated?",
@@ -696,7 +707,8 @@ def _compare(a, b):
                     f"Difference {rub(delta, cur)} ({pct(change)}). "
                     f"This is a fact of difference, not a savings claim.")
             flags.append(_flag(
-                "fact", "total_diff", f"Estimate total differs by {rub(abs(delta), cur)}",
+                "fact", "total_diff",
+                f"Estimate total: {rub(ta, cur)} -> {rub(tb, cur)} ({change_label(change)})",
                 "A vs B", "TOTAL", "", calc, amount=abs(delta),
                 question=f"The declared totals differ by {rub(abs(delta), cur)}. What was recalculated?",
                 message=(f"{_greeting()} The first total is {rub(ta, cur)} and the second is {rub(tb, cur)}. "
