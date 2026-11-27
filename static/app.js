@@ -170,9 +170,11 @@ function render(report, entry = null) {
   const quality = s.counts.data_quality
     ? `<div class="card yellow"><div class="value">${s.counts.data_quality}</div><div class="label">incomplete line(s) found in the source</div></div>` : '';
   const legacyAmountKey = Object.keys(s).find(k => k.startsWith('pro') && k.endsWith('overpay'));
+  const totalFlag = (state.report.flags || []).find(f => f.code === 'total_diff');
+  const totalDelta = s.total_difference ?? (totalFlag ? totalFlag.amount : 0);
   $('summary').innerHTML = `
     <div class="card red"><div class="value">${money(s.calculation_errors ?? (legacyAmountKey ? s[legacyAmountKey] : 0))}</div><div class="label">calculation errors — ask for a correction</div></div>
-    <div class="card blue"><div class="value">${money(s.discussion_delta)}</div><div class="label">estimate differences — ask for the reason</div></div>
+    <div class="card blue"><div class="value">${money(totalDelta)}</div><div class="label">difference between estimate totals — ask for the reason</div></div>
     <div class="card"><div class="value">${s.counts.red + s.counts.fact + s.counts.yellow}</div><div class="label">found: ${s.counts.red} errors · ${s.counts.fact} differences · ${s.counts.yellow} questions</div></div>
     ${quality}
     ${s.hidden ? `<div class="card"><div class="value">+${s.hidden}</div><div class="label">more findings (only the most important are shown)</div></div>` : ''}`;

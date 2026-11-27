@@ -225,6 +225,20 @@ def run():
         "No;Work item;Unit;Qty;Price;Amount\n"
         "1;Wall putty;m2;48;380;\n"
         "2;Wall painting;m2;48;320;\n", "missing_amount.csv")
+    totals_a = csv_est(
+        "No;Work item;Unit;Qty;Price;Amount\n"
+        "1;Wall putty;m2;48;380;18240\n"
+        "2;Wall painting;m2;48;320;15360\n"
+        "Total;;;;;33600\n", "totals_a.csv")
+    totals_b = csv_est(
+        "No;Work item;Unit;Qty;Price;Amount\n"
+        "1;Wall putty;m2;48;500;24000\n"
+        "2;Wall painting;m2;48;320;15360\n"
+        "Total;;;;;39360\n", "totals_b.csv")
+    totals_report = analyze(totals_a, PARAMS, totals_b)
+    totals_ok = (totals_report["summary"]["total_difference"] == 5760.0 and
+                 sum(f["amount"] for f in totals_report["flags"]
+                     if f["category"] == "fact") > 5760.0)
 
     checks = [
         ("blank separator columns keep values aligned",
@@ -240,6 +254,7 @@ def run():
              for f in analyze(missing_amount, PARAMS)["flags"])),
         ("Excel amount formulas are read without cached values",
          [i["amount"] for i in xlsx_formula_est()["items"]] == [18240.0, 15360.0]),
+        ("top difference uses only the declared total difference", totals_ok),
         ("currency and unit suffixes do not hide prices", to_num("380 RUB/m2") == 380.0),
         ("table deficiency is listed explicitly", issue_count == 1),
         ("object data recovered when form fields are empty",

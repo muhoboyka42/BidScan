@@ -735,7 +735,11 @@ def analyze(a, params, b=None, warnings=None, param_sources=None):
 
     missing_count = len(quality_flags)
     calculation_errors = round(sum(f["amount"] for f in flags if f["category"] == "red"), 2)
-    discussion = round(sum(f["amount"] for f in flags if f["category"] == "fact"), 2)
+    # The top card shows only the difference between the declared totals.
+    # Price and quantity differences are details below, not an extra sum on
+    # top of the total difference.
+    total_difference = round(next(
+        (f["amount"] for f in flags if f["code"] == "total_diff"), 0.0), 2)
     counts = {
         "red": sum(1 for f in flags if f["category"] == "red"),
         "fact": sum(1 for f in flags if f["category"] == "fact"),
@@ -754,7 +758,7 @@ def analyze(a, params, b=None, warnings=None, param_sources=None):
     return {
         "summary": {
             "calculation_errors": calculation_errors,
-            "discussion_delta": discussion,
+            "total_difference": total_difference,
             "counts": counts,
             "hidden": hidden,
             "has_comparison": bool(b),
