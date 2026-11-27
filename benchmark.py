@@ -282,6 +282,7 @@ def run():
     mixed_report = analyze(totals_a, PARAMS, usd_estimate())
     mixed_ok = (
         mixed_report["summary"]["comparison_stopped"] and
+        mixed_report["comparison"]["reason_code"] == "currency_mismatch" and
         "different currencies" in mixed_report["summary"]["comparison_reason"] and
         not [f for f in mixed_report["flags"] if f["code"] == "total_diff"]
     )
@@ -308,6 +309,7 @@ def run():
     unrelated_ok = (
         unrelated_report["summary"]["comparison_stopped"] and
         unrelated_report["comparison"]["status"] == "not_comparable" and
+        unrelated_report["comparison"]["reason_code"] == "unrelated_tables" and
         not (unrelated_codes & {"total_diff", "price_diff", "qty_diff",
                                 "group_total_diff", "new_item", "missing_item"}) and
         not totals_report["summary"]["comparison_stopped"]

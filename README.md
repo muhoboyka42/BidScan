@@ -54,9 +54,10 @@ replaced with a working ARK key. To switch providers, only change
    meaning and compatible unit, then matched greedily across estimates. A
    turnkey package can therefore be compared with a table split into separate
    works. Blank or shifted columns do not shift the values. If two estimates
-   share no recognisable work meaning, the comparison stops safely and the
-   report says that the estimates are incorrectly prepared or not suitable
-   for comparison. The currency shown in the source (RUB, USD or EUR) is used
+   share no recognisable work meaning, the comparison stops safely and a large
+   notice says: "These are two completely different tables." The report also
+   says that the estimates are incorrectly prepared or not suitable for
+   comparison. The currency shown in the source (RUB, USD or EUR) is used
    in every figure and message; values are never converted, and mixed
    currencies stop the comparison.
 4. **Four states are shown separately:**

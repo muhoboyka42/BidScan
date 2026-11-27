@@ -171,6 +171,25 @@ function render(report, entry = null) {
     ? 'Both estimates were compared, even if their tables were built differently. Calculation errors and plain differences are shown separately, so nobody is accused without reason.'
     : 'One estimate was checked. Upload a second one to see what changed.');
 
+  let reasonCode = s.comparison_reason_code || report.comparison?.reason_code || '';
+  if (!reasonCode && stopped && /incorrectly prepared|not suitable/i.test(stopReason)) {
+    reasonCode = 'unrelated_tables';
+  }
+  const stopBox = $('comparisonStop');
+  if (!stopped) {
+    stopBox.hidden = true;
+    stopBox.innerHTML = '';
+  } else {
+    const heading = reasonCode === 'currency_mismatch'
+      ? 'The two tables use different currencies.'
+      : 'These are two completely different tables.';
+    const detail = reasonCode === 'currency_mismatch'
+      ? stopReason
+      : `No common work was found, so no price comparison was made. ${stopReason}`;
+    stopBox.innerHTML = `<h3>${esc(heading)}</h3><p>${esc(detail)}</p>`;
+    stopBox.hidden = false;
+  }
+
   const quality = s.counts.data_quality
     ? `<div class="card yellow"><div class="value">${s.counts.data_quality}</div><div class="label">incomplete line(s) found in the source</div></div>` : '';
   const legacyAmountKey = Object.keys(s).find(k => k.startsWith('pro') && k.endsWith('overpay'));

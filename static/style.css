@@ -249,6 +249,13 @@ footer { color: #66758a; text-align: center; font-size: 11px; padding: 0 32px 28
 }
 .history-banner b { color: var(--teal); }
 
+.comparison-stop {
+  margin: 16px 0 4px; padding: 18px 20px; border-radius: 12px;
+  border: 2px solid #c08a3e; background: linear-gradient(135deg, #352812, #211a10);
+}
+.comparison-stop h3 { margin: 0 0 6px; font-size: 24px; line-height: 1.25; color: #ffd89b; }
+.comparison-stop p { margin: 0; font-size: 14px; line-height: 1.5; color: #f2d79c; }
+
 .context-panel { margin-top: 22px; border-top: 1px solid var(--line); padding-top: 16px; }
 .context-details {
   border: 1px solid var(--line); border-radius: 10px; background: var(--panel-2);

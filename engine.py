@@ -780,6 +780,7 @@ def analyze(a, params, b=None, warnings=None, param_sources=None):
         warnings.append(stop_reason)
         comparison = {
             "status": "not_comparable", "reason": stop_reason,
+            "reason_code": "currency_mismatch",
             "matched": [], "only_a": [], "only_b": [],
         }
     elif b:
@@ -793,6 +794,7 @@ def analyze(a, params, b=None, warnings=None, param_sources=None):
             warnings.append(stop_reason)
             comparison = {
                 "status": "not_comparable", "reason": stop_reason,
+                "reason_code": "unrelated_tables",
                 "matched": [], "only_a": [], "only_b": [],
             }
 
@@ -845,6 +847,7 @@ def analyze(a, params, b=None, warnings=None, param_sources=None):
             "has_comparison": bool(b),
             "comparison_stopped": comparison_stopped,
             "comparison_reason": stop_reason,
+            "comparison_reason_code": comparison.get("reason_code", ""),
             "table_issues": missing_count,
         },
         "parameters": _parameters(params, sources, geo),
