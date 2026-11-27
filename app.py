@@ -1,7 +1,9 @@
 """BidScan Flask server. The AI key stays on the server in .env."""
+import hashlib
 import io
 import re
 import uuid
+from pathlib import Path
 from statistics import median
 
 from flask import Flask, jsonify, render_template, request, send_file
@@ -16,6 +18,14 @@ from ontology import canonical_unit
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_MB * 1024 * 1024
 history.init_db()
+
+
+def _asset_version():
+    """Change static URLs whenever static files change, so browsers reload them."""
+    digest = hashlib.sha256()
+    for name in ("app.js", "style.css"):
+        digest.update((Path(__file__).resolve().parent / "static" / name).read_bytes())
+    return digest.hexdigest()[:10]
 
 _USER_ID_RE = re.compile(r"^[A-Za-z0-9_@.\-]{1,120}$")
 _PARAM_FIELDS = ("floor_area", "ceiling_height", "rooms", "bathrooms", "perimeter", "wall_area")
@@ -170,7 +180,7 @@ def too_large(_):
 
 @app.route("/")
 def index():
-    return render_template("index.html")
+    return render_template("index.html", asset_version=_asset_version())
 
 
 @app.route("/api/status")
