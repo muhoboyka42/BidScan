@@ -112,7 +112,7 @@ def _resolve_params(form_params, parsed, warnings):
         params["ceiling_height"] = 2.7
         sources["ceiling_height"] = {
             "source": "assumption",
-            "evidence": "Typical ceiling height; add the real height for exact geometry checks.",
+            "evidence": "Typical ceiling height; add the real height for geometry checks.",
         }
         warnings.append("Ceiling height was not found in the form or the estimate; 2.7 m was assumed.")
 

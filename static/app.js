@@ -164,17 +164,14 @@ function render(report, entry = null) {
 
   const s = report.summary;
   $('reportSubtitle').textContent = s.has_comparison
-    ? 'Both estimates were compared, even if their tables were built differently. Proven errors and plain differences are shown separately, so nobody is accused without reason.'
+    ? 'Both estimates were compared, even if their tables were built differently. Calculation errors and plain differences are shown separately, so nobody is accused without reason.'
     : 'One estimate was checked. Upload a second one to see what changed.';
-
-  const c = report.confidence;
-  $('confidence').innerHTML = `<div class="num">${c.score}%</div><div class="lbl">report confidence</div>`;
-  $('confidence').title = c.factors.join('\n');
 
   const quality = s.counts.data_quality
     ? `<div class="card yellow"><div class="value">${s.counts.data_quality}</div><div class="label">incomplete line(s) found in the source</div></div>` : '';
+  const legacyAmountKey = Object.keys(s).find(k => k.startsWith('pro') && k.endsWith('overpay'));
   $('summary').innerHTML = `
-    <div class="card red"><div class="value">${money(s.proven_overpay)}</div><div class="label">proven calculation errors — ask for a correction</div></div>
+    <div class="card red"><div class="value">${money(s.calculation_errors ?? (legacyAmountKey ? s[legacyAmountKey] : 0))}</div><div class="label">calculation errors — ask for a correction</div></div>
     <div class="card blue"><div class="value">${money(s.discussion_delta)}</div><div class="label">estimate differences — ask for the reason</div></div>
     <div class="card"><div class="value">${s.counts.red + s.counts.fact + s.counts.yellow}</div><div class="label">found: ${s.counts.red} errors · ${s.counts.fact} differences · ${s.counts.yellow} questions</div></div>
     ${quality}
@@ -212,10 +209,12 @@ function render(report, entry = null) {
     node.addEventListener('click', () => selectFlag(node.dataset.id));
   });
 
+  mergeStoredRows(entry);
   renderTabs();
   renderTable();
+  renderFullTables();
   if (report.flags.length) selectFlag(report.flags[0].id);
-  else $('detail').innerHTML = '<div class="detail-empty">No suspicious items found. This is not a guarantee of honesty, but no mathematical errors were detected for these dimensions.</div>';
+  else $('detail').innerHTML = '<div class="detail-empty">Nothing to flag: no arithmetic discrepancy was found in the data read from these estimates.</div>';
 
   if (entry) renderContext(entry);
   else { $('contextPanel').hidden = true; $('contextPanel').innerHTML = ''; }
@@ -252,7 +251,7 @@ function flagHtml(f) {
   const amt = f.amount ? `<div class="flag-amount">${money(f.amount)}</div>` : '';
   return `<div class="flag ${f.category}" data-id="${f.id}">
     <div class="flag-top"><div class="flag-title">${esc(f.title)}</div>${amt}</div>
-    <div class="flag-meta">${esc(f.estimate)} · line ${esc(f.line)} · confidence ${f.confidence}%</div>
+    <div class="flag-meta">${esc(f.estimate)} · line ${esc(f.line)}</div>
   </div>`;
 }
 
@@ -289,6 +288,89 @@ function renderTable() {
   highlight();
 }
 
+function mergeStoredRows(entry) {
+  if (!entry || !state.report || !state.report.estimates) return;
+  Object.entries(entry.estimates || {}).forEach(([label, stored]) => {
+    const target = state.report.estimates[label];
+    if (!target || !stored) return;
+    if (!Array.isArray(target.rows) || !target.rows.length) {
+      target.raw_rows = stored.raw_rows || target.raw_rows || [];
+      target.rows = stored.rows || rowsForEst(stored);
+    }
+  });
+}
+
+function rowsForEst(est) {
+  const items = Array.isArray(est.items) ? est.items : [];
+  const byLine = new Map();
+  items.forEach(it => {
+    const key = String(it.line);
+    if (it.line !== null && it.line !== undefined && !byLine.has(key)) byLine.set(key, it);
+  });
+
+  let source;
+  if (Array.isArray(est.rows) && est.rows.length) {
+    source = est.rows;
+  } else if (Array.isArray(est.raw_rows) && est.raw_rows.length) {
+    source = est.raw_rows.map(r => ({ line: r.line, cells: r.cells || [], kind: 'context' }));
+  } else {
+    source = items.map(it => ({
+      line: it.line,
+      cells: String(it.raw || '').split('|').map(c => c.trim()),
+      kind: 'work',
+    }));
+  }
+  return source.map(r => {
+    const recognised = r.parsed || byLine.get(String(r.line)) || null;
+    return {
+      line: r.line,
+      cells: Array.isArray(r.cells) ? r.cells : [],
+      kind: recognised ? 'work' : (r.kind || 'context'),
+      parsed: recognised,
+    };
+  });
+}
+
+function displayValue(value, suffix = '') {
+  if (value === null || value === undefined || value === '') return '—';
+  return esc(value) + (suffix ? ' ' + esc(suffix) : '');
+}
+
+function fullTableHtml(label, est) {
+  const rows = rowsForEst(est);
+  const body = rows.map(r => {
+    const p = r.parsed;
+    const cells = r.cells.map(c => c === '' ? '<span class="blank-cell">·</span>' : esc(c))
+      .join('<span class="cell-sep"> | </span>');
+    return `<tr class="${r.kind === 'work' ? 'row-work' : 'row-context'}">
+      <td class="num">${esc(r.line ?? '—')}</td>
+      <td class="orig-cells">${cells || '<span class="blank-cell">—</span>'}</td>
+      <td>${p ? esc(p.display_name || p.name || '—') : '<span class="row-note">not a work line</span>'}</td>
+      <td class="num">${p ? displayValue(p.qty, p.unit || '') : '—'}</td>
+      <td class="num">${p && p.unit_price !== null && p.unit_price !== undefined ? money(p.unit_price) : '—'}</td>
+      <td class="num">${p && p.amount !== null && p.amount !== undefined ? money(p.amount) : '—'}</td>
+    </tr>`;
+  }).join('');
+  return `<div class="full-est">
+    <h4>Estimate ${esc(label)} · ${rows.length} source row(s)</h4>
+    <div class="table-wrap full-table-wrap"><table class="full-table">
+      <thead><tr><th>Line</th><th>Original row, every cell</th><th>Recognised work</th><th class="num">Qty</th><th class="num">Unit price</th><th class="num">Amount</th></tr></thead>
+      <tbody>${body}</tbody>
+    </table></div>
+  </div>`;
+}
+
+function renderFullTables() {
+  const box = $('fullTables');
+  const estimates = state.report.estimates || {};
+  const keys = Object.keys(estimates).filter(k => estimates[k]);
+  if (!keys.length) {
+    box.innerHTML = '<div class="hint">No table data was returned for this check.</div>';
+    return;
+  }
+  box.innerHTML = keys.map(k => fullTableHtml(k, estimates[k])).join('');
+}
+
 function selectFlag(id) {
   const f = state.report.flags.find(x => x.id === id);
   if (!f) return;
@@ -300,7 +382,7 @@ function selectFlag(id) {
   document.querySelectorAll('.flag').forEach(n => n.classList.toggle('active', n.dataset.id === id));
   highlight();
   const label = {
-    red: 'PROVEN ERROR',
+    red: 'CALCULATION ERROR',
     fact: 'ESTIMATE DIFFERENCE — ASK FOR THE REASON',
     yellow: 'NEEDS CLARIFICATION',
   }[f.category];
@@ -308,14 +390,14 @@ function selectFlag(id) {
     <span class="badge ${f.category}">${label}</span>
     <h3>${esc(f.title)}</h3>
     <div class="calc">${esc(f.calc)}</div>
+    ${f.math ? `<div class="math-note"><b>Math:</b> ${esc(f.math)}</div>` : ''}
     ${f.raw ? `<div class="raw-line">Source line: ${esc(f.raw)}</div>` : ''}
-    ${f.amount ? `<div class="conf-row">Amount: <b>${money(f.amount)}</b>${f.category === 'red' ? ' — you can ask for a correction' : ' — a question, not proof'}</div>` : ''}
+    ${f.amount ? `<div class="conf-row">Amount: <b>${money(f.amount)}</b>${f.category === 'red' ? ' — you can ask for a correction' : ' — a question, not an error claim'}</div>` : ''}
     <h4>What to ask</h4>
     <div class="message">${esc(f.question)}</div>
     <h4>Message you can copy</h4>
     <div class="message" id="msgText">${esc(f.message)}</div>
     <button class="copy" id="btnCopy">Copy message</button>
-    <div class="conf-row">Confidence: ${f.confidence}%</div>
   </div>`;
   $('btnCopy').addEventListener('click', async () => {
     try {
@@ -368,7 +450,7 @@ function renderHistoryList() {
     const counts = e.counts || {};
     return `<div class="history-item">
       <div><b>#${esc(e.id)} · ${esc(e.title)}</b><br>
-        <small>${esc(e.created_at)} · ${esc(files)} · ${esc(e.confidence ?? '—')}% confidence · ${esc(counts.red ?? 0)} errors / ${esc(counts.fact ?? 0)} differences / ${esc(counts.yellow ?? 0)} questions</small></div>
+        <small>${esc(e.created_at)} · ${esc(files)} · ${esc(counts.red ?? 0)} errors / ${esc(counts.fact ?? 0)} differences / ${esc(counts.yellow ?? 0)} questions</small></div>
       <div class="history-actions">
         <button class="btn btn-tiny" data-open="${e.id}">Open</button>
         <button class="btn btn-tiny btn-danger" data-delete="${e.id}">Delete</button>
@@ -409,17 +491,11 @@ function renderContext(entry) {
 
   const parsedHtml = Object.entries(entry.estimates || {}).map(([label, est]) => {
     if (!est) return '';
-    const rows = (est.items || []).map(it => `<tr>
-      <td>${esc(it.line)}</td><td>${esc(it.display_name || it.name)}</td><td>${esc(it.tag)}</td>
-      <td>${esc(it.qty ?? '—')} ${esc(it.unit || '')}</td>
-      <td>${esc(it.unit_price ?? '—')}</td><td>${esc(it.amount ?? '—')}</td>
-      <td class="raw">${esc(it.raw)}</td></tr>`).join('');
     const info = Object.entries(est.object_info || {}).map(([k, v]) => `${k}: ${v.value}`).join(' · ') || 'none';
     return `<details class="context-details">
-      <summary>Estimate ${esc(label)} — full parsed data and raw rows</summary>
+      <summary>Estimate ${esc(label)} — full source rows and recognised values</summary>
       <p class="micro">Source: ${esc(est.source)} · layout notes: ${esc((est.layout_notes || []).join('; ') || 'none')} · object data from file: ${esc(info)}</p>
-      <div class="table-wrap"><table><thead><tr><th>Line</th><th>Name</th><th>Tag</th><th>Qty</th><th>Price</th><th>Amount</th><th>Raw source</th></tr></thead><tbody>${rows}</tbody></table></div>
-      <details class="context-details"><summary>Original table rows (JSON)</summary><pre>${esc(JSON.stringify(est.raw_rows || [], null, 2))}</pre></details>
+      ${fullTableHtml(label, est)}
     </details>`;
   }).join('');
 

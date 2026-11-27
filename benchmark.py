@@ -1,7 +1,7 @@
 """Synthetic benchmark for BidScan.
 
 Break a clean estimate with one typical defect at a time and check whether the
-deterministic engine finds exactly that defect (and does not invent others).
+deterministic engine finds that defect (and does not invent others).
 """
 from copy import deepcopy
 from pathlib import Path
@@ -14,7 +14,7 @@ PARAMS = {"floor_area": 50, "ceiling_height": 2.7, "rooms": 2,
 
 
 def csv_est(text, filename):
-    """Parse a CSV exactly like the web app, without AI."""
+    """Parse a CSV the same way as the web app, without AI."""
     est, _ = parse_estimate(text.encode("utf-8"), filename, use_ai=False)
     return est
 
@@ -35,7 +35,7 @@ def base_estimate():
          "raw": "Gypsum putty 25 kg;kg;130;28;3640"},
     ]
     return {"items": items, "declared_total": sum(i["amount"] for i in items),
-            "source": "benchmark", "parse_confidence": 1.0, "raw_rows": []}
+            "source": "benchmark", "raw_rows": []}
 
 
 def _retotal(est):
@@ -60,7 +60,7 @@ def _alternative_layout():
          "raw": "Putty 25 kg | kg | 130 | 28 | 3640"},
     ]
     return {"items": items, "declared_total": sum(i["amount"] for i in items),
-            "source": "benchmark", "parse_confidence": 1.0, "raw_rows": []}
+            "source": "benchmark", "raw_rows": []}
 
 
 def cases():
@@ -150,6 +150,7 @@ def cases():
 def run():
     rows = []
     tp = fp = fn = 0
+    passed_cases = 0
     issue_count = None
     for name, est, other, expected in cases():
         report = analyze(est, PARAMS, other)
@@ -157,21 +158,48 @@ def run():
             issue_count = len(report["table_issues"])
         got = sorted({f["code"] for f in report["flags"]})
         good = set(got) == set(expected)
+        passed_cases += good
         hit = set(got) & set(expected)
         tp += len(hit)
         fp += len(set(got) - set(expected))
         fn += len(set(expected) - hit)
         rows.append((name, ", ".join(expected) or "—", ", ".join(got) or "—",
                      "OK" if good else "FAIL"))
-    precision = tp / (tp + fp) if tp + fp else 1.0
-    recall = tp / (tp + fn) if tp + fn else 1.0
-    f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
 
     info = extract_object_info([
         {"line": 1, "cells": ["S = 50 m2"]},
         {"line": 2, "cells": ["Floor area"]},
         {"line": 3, "cells": ["65 m2"]},
     ])
+
+    broken = base_estimate()
+    broken["items"][0]["amount"] += 1500
+    broken["declared_total"] = sum(i["amount"] for i in broken["items"])
+    arithmetic_flags = [f for f in analyze(broken, PARAMS)["flags"]
+                        if f["code"] == "arithmetic"]
+    math_ok = bool(arithmetic_flags) and all(
+        " x " in f["math"] and " - " in f["math"] and
+        f["math"] in f["calc"] and f["math"] in f["question"] and
+        f["math"] in f["message"] for f in arithmetic_flags)
+
+    full_est = csv_est(
+        "Object;Floor area;50 m2\n"
+        "No;Work item;Unit;;Qty;Price;Amount\n"
+        "1;Wall putty;m2;;48;380;18240\n"
+        "2;Wall painting;m2;;48;320;15360\n"
+        "Total;;;;;34600\n", "full.csv")
+    full_report = analyze(full_est, PARAMS)
+    full_rows = full_report["estimates"]["A"]["rows"]
+    separator_notes = [n for n in full_est.get("layout_notes", [])
+                       if any(w in n.lower() for w in ("separator", "blank column", "unnamed"))]
+    full_rows_ok = (
+        len(full_rows) == len(full_est["raw_rows"]) >= 5 and
+        str(full_rows[0]["line"]) == "1" and
+        any("Total" in " ".join(r["cells"]) for r in full_rows) and
+        not separator_notes and
+        "missing_mapping" not in [f["code"] for f in full_report["flags"]]
+    )
+
     checks = [
         ("blank separator columns keep values aligned",
          csv_est("No;Work item;Unit;;Qty;Price;Amount\n"
@@ -182,6 +210,8 @@ def run():
         ("table deficiency is listed explicitly", issue_count == 1),
         ("object data recovered when form fields are empty",
          info.get("floor_area", {}).get("value") == 50.0),
+        ("arithmetic finding carries the formula everywhere", math_ok),
+        ("full source rows are shown without separator-column findings", full_rows_ok),
     ]
 
     lines = [
@@ -190,11 +220,9 @@ def run():
         "|---|---|---|---|",
     ]
     lines += [f"| {n} | {e} | {g} | {s} |" for n, e, g, s in rows]
-    lines += ["", f"TP={tp}  FP={fp}  FN={fn}",
-              f"**Precision = {precision:.0%}**  ",
-              f"**Recall = {recall:.0%}**  ",
-              f"**F1 = {f1:.0%}**", "",
-              "Flags `arithmetic`, `total`, `geometry` are proven errors; "
+    lines += ["", f"Cases: {passed_cases}/{len(rows)} passed  ·  "
+                  f"matched={tp}  unexpected={fp}  missed={fn}", "",
+              "Flags `arithmetic`, `total`, `geometry` are calculation errors; "
               "`duplicate`, `consumption`, `coefficient`, `missing_price` are clarifications. "
               "The layout cases verify that blank separator columns, translated work names "
               "and completely different table structures still compare by meaning.", "",
@@ -203,7 +231,7 @@ def run():
     text = "\n".join(lines)
     Path(__file__).with_name("benchmark_report.md").write_text(text, encoding="utf-8")
     print(text)
-    return precision, recall
+    return passed_cases == len(rows) and all(passed for _, passed in checks)
 
 
 if __name__ == "__main__":

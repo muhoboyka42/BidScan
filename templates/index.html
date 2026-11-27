@@ -66,17 +66,17 @@
     </div>
 
     <details class="advanced">
-      <summary>Know the exact perimeter or wall area? (optional)</summary>
+      <summary>Know the perimeter or wall area? (optional)</summary>
       <div class="form-grid">
         <label class="field">
           <span>Wall perimeter, m</span>
           <input id="perimeter" type="number" step="0.1" min="0" placeholder="e.g. 28">
-          <small class="field-hint">Total length of the walls. Makes area checks more precise.</small>
+          <small class="field-hint">Total length of the walls. Helps check wall quantities in the estimate.</small>
         </label>
         <label class="field">
           <span>Wall area, m²</span>
           <input id="wall_area" type="number" step="0.1" min="0" placeholder="e.g. 76">
-          <small class="field-hint">The most accurate option if you have official plans.</small>
+          <small class="field-hint">Use this value when you have official plans.</small>
         </label>
       </div>
     </details>
@@ -85,7 +85,7 @@
     <div class="format-help">
       <b>What to upload</b>
       <ul>
-        <li><b>Excel (.xlsx) or CSV (.csv)</b> — a table. Checked most accurately.</li>
+        <li><b>Excel (.xlsx) or CSV (.csv)</b> — a table. Values are read straight from the cells.</li>
         <li><b>Photo or screenshot</b> — take a picture of the sheet; text is recognised automatically.</li>
         <li><b>PDF is not supported yet</b> — ask the contractor for Excel or a photo.</li>
         <li><b>Different layouts are fine</b> — empty or shifted columns are mapped by their headings.</li>
@@ -100,7 +100,7 @@
           <tr><td>Floor tiling</td><td>m²</td><td></td><td>52</td><td>950 RUB</td><td>49,400 RUB</td></tr>
         </tbody>
       </table>
-      <p class="micro">The empty column above is intentional: BidScan ignores blank columns and reads the headings.</p>
+      <p class="micro">The empty column above is intentional: BidScan reads the headings and keeps blank cells as separators, not as findings.</p>
     </details>
 
     <div class="zones">
@@ -133,7 +133,7 @@
         <input id="user_id" type="text" maxlength="120" spellcheck="false">
         <button id="btnCopyId" class="btn btn-tiny" type="button">Copy</button>
       </div>
-      <small class="field-hint">You can change this ID. Reports are private to the exact ID you enter.</small>
+      <small class="field-hint">You can change this ID. Reports are private to the ID you enter.</small>
     </label>
     <div class="actions">
       <button id="btnHistory" class="btn btn-ghost" type="button">Load my reports</button>
@@ -148,7 +148,7 @@
       <p>BidScan shows in plain words where numbers do not add up, what to ask the contractor,
          and gives you a ready-made message you can copy and send.</p>
       <ul class="promises">
-        <li><b>Red</b> — a provable calculation error</li>
+        <li><b>Red</b> — a calculation error</li>
         <li><b>Blue</b> — how two estimates differ, without accusing anyone</li>
         <li><b>Yellow</b> — a question or missing data that needs clarification</li>
       </ul>
@@ -160,7 +160,6 @@
           <h2>BidScan result</h2>
           <p class="hint" id="reportSubtitle"></p>
         </div>
-        <div class="confidence" id="confidence"></div>
       </div>
 
       <div id="historyBanner" class="history-banner" hidden></div>
@@ -171,7 +170,7 @@
 
       <div class="flag-columns">
         <div class="flag-column">
-          <h3 class="col-title red">Proven arithmetic errors <span id="redCount"></span></h3>
+          <h3 class="col-title red">Arithmetic errors <span id="redCount"></span></h3>
           <div id="redFlags" class="flag-list"></div>
         </div>
         <div class="flag-column">
@@ -182,9 +181,15 @@
         </div>
       </div>
 
+      <section class="full-section">
+        <h3 class="split-title">Full tables — source rows next to recognised values</h3>
+        <p class="micro">Every row from each uploaded file is shown: introductory rows, headings, blank separator cells, work lines and totals. Nothing is hidden or cut off.</p>
+        <div id="fullTables" class="full-tables"></div>
+      </section>
+
       <div class="split">
         <div class="split-left">
-          <h3 class="split-title">Estimate lines</h3>
+          <h3 class="split-title">Recognised lines (click to inspect)</h3>
           <div class="tabs" id="tabs"></div>
           <div class="table-wrap"><table id="itemsTable"><thead></thead><tbody></tbody></table></div>
         </div>

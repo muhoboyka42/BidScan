@@ -57,7 +57,6 @@ def save_entry(user_id, payload, files=None):
     summary = {
         "has_comparison": report.get("summary", {}).get("has_comparison", False),
         "counts": report.get("summary", {}).get("counts", {}),
-        "confidence": report.get("confidence", {}).get("score"),
         "files": {label: meta.get("filename") for label, meta in (payload.get("files") or {}).items()},
     }
     with _connect() as conn:

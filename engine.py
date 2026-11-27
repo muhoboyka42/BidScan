@@ -1,7 +1,7 @@
 """Deterministic verification engine.
 
-The LLM does not participate in calculations: only this module decides what is
-proven, what is merely different, and what needs clarification. Every flag
+The LLM does not participate in calculations: only this module decides which
+arithmetic errors exist, what is merely different, and what needs clarification. Every flag
 contains the formula, the source line and a ready-to-send message.
 """
 import difflib
@@ -42,7 +42,7 @@ def pct(x):
 
 
 def _flag(category, code, title, estimate, line, raw, calc, amount=0.0,
-          confidence=95, question="", message="", extra=None):
+          math="", question="", message="", extra=None):
     return {
         "category": category,
         "code": code,
@@ -52,7 +52,7 @@ def _flag(category, code, title, estimate, line, raw, calc, amount=0.0,
         "raw": raw or "",
         "calc": calc,
         "amount": round(float(amount or 0), 2),
-        "confidence": int(confidence),
+        "math": math,
         "question": question,
         "message": message,
         "extra": extra or {},
@@ -81,18 +81,18 @@ def _arithmetic(est, items, label):
         line = num(it.get("line"))
         unit = it.get("unit") or "unit"
         direction = "overstated" if diff > 0 else "understated"
-        calc = (f"{num(q)} {unit} x {num(p)} RUB/unit = {rub(expected)}. "
-                f"The line says {rub(a)} - the amount is {direction} by {rub(abs(diff))}.")
+        math = (f"{num(q)} {unit} x {num(p)} RUB/{unit} = {rub(expected)}; "
+                f"the estimate shows {rub(a)}; {rub(a)} - {rub(expected)} = "
+                f"{rub(abs(diff))} {direction}.")
         flags.append(_flag(
             "red", "arithmetic",
             f"Line {line}: arithmetic error - {rub(abs(diff))}",
-            label, line, it.get("raw"), calc,
-            amount=max(diff, 0), confidence=99,
-            question=(f"In line {line} ('{_item_name(it)}') we get {rub(expected)}, "
-                      f"but the estimate says {rub(a)}. Where does the {rub(abs(diff))} difference come from?"),
-            message=(f"{_greeting()} In line {line} '{_item_name(it)}': {num(q)} {unit} x {num(p)} RUB "
-                     f"= {rub(expected)}, but {rub(a)} is shown. This looks like a typo of "
-                     f"{rub(abs(diff))}. Could you please check it and send a corrected estimate?"),
+            label, line, it.get("raw"), math,
+            amount=max(diff, 0), math=math,
+            question=(f"In line {line} ('{_item_name(it)}'): {math} "
+                      f"Where does the {rub(abs(diff))} difference come from?"),
+            message=(f"{_greeting()} In line {line} '{_item_name(it)}': {math} "
+                     f"Could you please check the calculation and send a corrected estimate?"),
         ))
     return flags
 
@@ -102,24 +102,22 @@ def _totals(est, items, label):
     if declared is None:
         return []
     if any(i.get("amount") is None for i in items):
-        # A partial sum cannot prove that the declared total is wrong. The
+        # A partial sum cannot establish that the declared total is wrong. The
         # incomplete lines are reported separately as table deficiencies.
         return []
     summed = sum(float(i["amount"]) for i in items)
     diff = round(float(declared) - summed, 2)
     if abs(diff) <= 1:
         return []
-    calc = (f"Sum of all lines: {rub(summed)}. Declared total: {rub(declared)}. "
-            f"Difference: {rub(diff)}.")
+    parts = " + ".join(rub(i["amount"]) for i in items)
+    math = (f"{parts} = {rub(summed)}; declared total is {rub(declared)}; "
+            f"{rub(declared)} - {rub(summed)} = {rub(diff)}.")
     return [_flag(
         "red", "total", f"Estimate total does not add up - {rub(abs(diff))}",
-        label, "TOTAL", f"Total: {rub(declared)}", calc,
-        amount=max(diff, 0), confidence=99,
-        question=(f"The declared total is {rub(declared)}, but the lines add up to {rub(summed)}. "
-                  f"What else is included in the {rub(abs(diff))} difference?"),
-        message=(f"{_greeting()} The lines in the estimate add up to {rub(summed)}, but the total says "
-                 f"{rub(declared)}. The difference is {rub(abs(diff))}. Please clarify the total "
-                 f"before we sign the contract."),
+        label, "TOTAL", f"Total: {rub(declared)}", math,
+        amount=max(diff, 0), math=math,
+        question=(f"{math} What else is included in the {rub(abs(diff))} difference?"),
+        message=(f"{_greeting()} {math} Please clarify the total before we sign the contract."),
     )]
 
 
@@ -152,24 +150,23 @@ def _geometry(est, items, label, geo):
             flags.append(_flag(
                 "red", "geometry", f"Line {num(it.get('line'))}: quantity is geometrically impossible",
                 label, num(it.get("line")), it.get("raw"), calc,
-                amount=max(savings, 0), confidence=90,
+                amount=max(savings, 0), math=calc,
                 question=(f"Line '{_item_name(it)}' shows {num(q)} {unit}. That is above the upper "
                           f"corridor of {num(cap)} {unit} for {num(geo['floor_area'])} m2. "
                           f"How was this quantity measured?"),
                 message=(f"{_greeting()} Line {num(it.get('line'))} '{_item_name(it)}' shows "
                          f"{num(q)} {unit}. For {num(geo['floor_area'])} m2 and {num(geo['height'])} m "
                          f"ceiling height, the expected surface is about {num(expected)} {unit} and the "
-                         f"hard upper limit is {num(cap)} {unit}. Please re-check the measurements."),
+                         f"hard upper limit is {num(cap)} {unit}. {calc} Please re-check the measurements."),
                 extra={"max_allowed": cap, "expected": expected},
             ))
         elif q > expected * 1.4:
             calc = (f"Expected quantity about {num(expected)} {unit} (openings deducted); "
                     f"the estimate has {num(q)} {unit} - {pct((q / expected - 1) * 100)} more. "
-                    f"The hard limit of {num(cap)} {unit} is not exceeded, so overpayment is not proven.")
+                    f"The hard limit of {num(cap)} {unit} is not exceeded, so this alone does not justify an overpayment claim.")
             flags.append(_flag(
                 "yellow", "volume", f"Line {num(it.get('line'))}: quantity above the guideline",
                 label, num(it.get("line")), it.get("raw"), calc,
-                confidence=72,
                 question=(f"How was the quantity of {num(q)} {unit} in '{_item_name(it)}' calculated? "
                           f"The guideline for your dimensions is about {num(expected)} {unit}."),
                 message=(f"{_greeting()} For '{_item_name(it)}' the guideline is about {num(expected)} {unit}, "
@@ -207,11 +204,10 @@ def _consumption(est, items, label, geo):
         unit = it.get("unit") or cons["unit"]
         calc = (f"Rate: {num(rate)} {cons['unit']} x {num(area)} m2 x 1.1 allowance = "
                 f"{num(required)} {unit}. The estimate has {num(q)} {unit} - {ratio:.1f}x more. "
-                f"The rate is broad, so this is a question, not proven overpayment.")
+                f"The rate is broad, so this is a question, not an overpayment claim.")
         flags.append(_flag(
             "yellow", "consumption", f"Line {num(it.get('line'))}: material use above the guideline",
             label, num(it.get("line")), it.get("raw"), calc,
-            confidence=68,
             question=(f"The estimate lists {num(q)} {unit} of '{_item_name(it)}'. A broad guideline gives "
                       f"about {num(required)} {unit}. How many coats and what rate did you use?"),
             message=(f"{_greeting()} Line {num(it.get('line'))} '{_item_name(it)}' shows {num(q)} {unit}. "
@@ -234,10 +230,10 @@ def _duplicates(est, items, label):
         names = ", ".join(f"'{tag_label(t)}'" for t in sorted(overlap))
         calc = (f"The estimate contains both '{tag_label(source)}' and separate items: "
                 f"{names}. Scope may overlap between contractors, so this is a question, "
-                f"not a proven duplicate.")
+                f"not a duplicate claim.")
         flags.append(_flag(
             "yellow", "duplicate", f"Possible overlap: '{tag_label(source)}'",
-            label, "—", "", calc, confidence=64,
+            label, "—", "", calc,
             question=(f"Please confirm whether {names} are included in '{tag_label(source)}' "
                       f"so that the same work is not paid twice."),
             message=(f"{_greeting()} The estimate has '{tag_label(source)}' and separate lines {names}. "
@@ -257,7 +253,7 @@ def _coefficients(est, items, label):
                 f"quantity {num(it.get('qty'))} {it.get('unit') or ''}, the same reserve may be counted twice.")
         flags.append(_flag(
             "yellow", "coefficient", f"Line {num(it.get('line'))}: hidden coefficient x{num(coef)}",
-            label, num(it.get("line")), it.get("raw"), calc, confidence=60,
+            label, num(it.get("line")), it.get("raw"), calc,
             question=f"Please explain the coefficient x{num(coef)} in '{_item_name(it)}' - is it already in the quantity?",
             message=(f"{_greeting()} Line {num(it.get('line'))} shows a coefficient x{num(coef)}. "
                      f"Does it apply to the quantity or the price, and is the reserve counted twice?"),
@@ -288,33 +284,35 @@ def _data_quality(est, label):
         impacts = [impact for key, _, impact in _MISSING_LABELS if key in missing_keys]
         line = num(it.get("line"))
         calc = (f"Line {line} has no {', '.join(missing)}. This is a gap in the source document, "
-                f"not proof of overpayment. Without it we cannot {', '.join(impacts)}.")
+                f"not an overpayment claim. Without it we cannot {', '.join(impacts)}.")
         if it.get("qty") is not None and it.get("unit_price") is not None and it.get("amount") is None:
             expected = round(it["qty"] * it["unit_price"], 2)
             calc += f" From the given quantity and price the amount would be {rub(expected)}, but the cell is empty."
         flags.append(_flag(
             "yellow", f"missing_{_MISSING_CODES.get(first, first)}",
             f"Line {line}: missing {', '.join(missing)}",
-            label, line, it.get("raw"), calc, confidence=96,
+            label, line, it.get("raw"), calc,
             question=(f"Line {line} ('{_item_name(it) or 'unnamed item'}') has no "
                       f"{', '.join(missing)}. Could you please send the completed line?"),
             message=(f"{_greeting()} Line {line} '{_item_name(it) or 'unnamed item'}' has no "
                      f"{', '.join(missing)} in the estimate. Without this value the line cannot be "
-                     f"verified or compared. Please send a completed version."),
+                     f"checked or compared. Please send a completed version."),
             extra={"fields": missing, "line": it.get("line")},
         ))
-        if it.get("parse_uncertain"):
+        # Blank separator columns are a layout feature, never a finding. The
+        # parser already tries every separator alignment before marking a row.
+        if it.get("parse_uncertain") and not est.get("has_separator_columns"):
             flags.append(_flag(
                 "yellow", "missing_mapping", f"Line {line}: column meaning is unclear",
                 label, line, it.get("raw"),
                 "The cells in this row do not line up with the table header even after "
                 "checking the quantity x price = amount relationship. The figures from "
-                "this row are not used as proof of an error.", confidence=85,
+                "this row are not used to report an error.",
                 question=(f"Line {line} ('{_item_name(it)}') has an unclear column layout. "
                           "Could you send this row in the same column order as the header?"),
                 message=(f"{_greeting()} Line {line} '{_item_name(it)}' does not line up with "
-                         "the table columns. Please resend it so the figures can be verified."),
-                extra={"fields": ["reliable column mapping"], "line": it.get("line")},
+                         "the table columns. Please resend it so the figures can be checked."),
+                extra={"fields": ["clear column mapping"], "line": it.get("line")},
             ))
 
     column_labels = {"name": "work-item name", "qty": "quantity", "unit": "unit of measure",
@@ -322,10 +320,10 @@ def _data_quality(est, label):
     for role in est.get("missing_columns", []):
         label_text = column_labels.get(role, role)
         calc = (f"The source table has no {label_text} column. Values could not be read for "
-                f"this field, so the affected lines stay unverified.")
+                f"this field, so the affected lines cannot be checked.")
         flags.append(_flag(
             "yellow", f"missing_column_{role}", f"Table has no {label_text} column",
-            label, "TABLE", "", calc, confidence=94,
+            label, "TABLE", "", calc,
             question=f"The estimate has no {label_text} column. Could you send a table with that column?",
             message=(f"{_greeting()} The estimate table has no {label_text} column. "
                      f"Please send a completed version so the figures can be checked."),
@@ -550,7 +548,6 @@ def _compare(a, b):
             flags.append(_flag(
                 "yellow", "unit_mismatch", f"'{ga['label']}': units are not comparable",
                 "A vs B", ", ".join(ga["lines"]), ga["items"][0].get("raw"), calc,
-                confidence=88,
                 question=(f"Please confirm the unit for '{ga['label']}': "
                           f"A shows '{ga['unit'] or 'not stated'}' and B shows "
                           f"'{gb['unit'] or 'not stated'}'."),
@@ -569,11 +566,11 @@ def _compare(a, b):
                     delta = (pb - pa) * qa
                     calc = (f"{intro} Unit price: A {num(pa)} RUB/{unit}, B {num(pb)} RUB/{unit} "
                             f"({pct(change)}, {rub(pb - pa)} per unit) x {num(qa)} {unit} = {rub(delta)}. "
-                            f"This is a proven difference, not a proven overpayment.")
+                            f"This is a price difference, not an overpayment claim.")
                     flags.append(_flag(
                         "fact", "price_diff", f"Price '{ga['label']}': {pct(change)}",
                         "A vs B", ", ".join(ga["lines"]), ga["items"][0].get("raw"), calc,
-                        amount=abs(delta), confidence=96,
+                        amount=abs(delta),
                         question=(f"For '{ga['label']}' one estimate says {num(pa)} RUB/{unit} and the "
                                   f"other {num(pb)} RUB/{unit}. What changed in the scope?"),
                         message=(f"{_greeting()} For '{ga['label']}' the unit price is {num(pa)} RUB/{unit} "
@@ -594,7 +591,7 @@ def _compare(a, b):
                     flags.append(_flag(
                         "fact", "qty_diff", f"Quantity '{ga['label']}': changed by {pct(change)}",
                         "A vs B", ", ".join(ga["lines"]), ga["items"][0].get("raw"), calc,
-                        amount=abs(delta), confidence=93,
+                        amount=abs(delta),
                         question=(f"Quantity for '{ga['label']}' changed from {num(qa)} to {num(qb)} {unit}. Why?"),
                         message=(f"{_greeting()} Quantity for '{ga['label']}' is {num(qa)} {unit} in one "
                                  f"estimate and {num(qb)} {unit} in the other. I did not change the room "
@@ -614,7 +611,7 @@ def _compare(a, b):
                 flags.append(_flag(
                     "fact", "group_total_diff", f"Line total '{ga['label']}': {rub(abs(delta))}",
                     "A vs B", ", ".join(ga["lines"]), ga["items"][0].get("raw"), calc,
-                    amount=abs(delta), confidence=90,
+                    amount=abs(delta),
                     question=f"For '{ga['label']}' the grouped total changed by {rub(abs(delta))}. What was recalculated?",
                     message=(f"{_greeting()} For '{ga['label']}' the first estimate totals {rub(ta)} and the "
                              f"second {rub(tb)}. The tables are structured differently, so please explain "
@@ -629,7 +626,7 @@ def _compare(a, b):
                 f"{rub(group['amount'])}. It may be a renamed or regrouped line, so please clarify.")
         flags.append(_flag(
             "yellow", "new_item", f"New line: '{group['label']}'",
-            "B", ", ".join(group["lines"]), it.get("raw"), calc, confidence=70,
+            "B", ", ".join(group["lines"]), it.get("raw"), calc,
             question=f"Estimate B has '{group['label']}'. Is this new work or a different name for an existing line?",
             message=(f"{_greeting()} The second estimate has '{group['label']}'. Please confirm whether "
                      f"this is new work or a renamed line from the first estimate."),
@@ -642,7 +639,7 @@ def _compare(a, b):
                 f"renamed or included in another item.")
         flags.append(_flag(
             "yellow", "missing_item", f"Line disappeared: '{group['label']}'",
-            "A", ", ".join(group["lines"]), it.get("raw"), calc, confidence=66,
+            "A", ", ".join(group["lines"]), it.get("raw"), calc,
             question=f"'{group['label']}' is missing from the second estimate. Is it included elsewhere?",
             message=(f"{_greeting()} The first estimate had '{group['label']}', but I could not find a "
                      f"matching line in the second one. Is it included in another item?"),
@@ -654,11 +651,11 @@ def _compare(a, b):
         if abs(delta) >= 1000:
             change = delta / float(ta) * 100
             calc = (f"Declared totals: A {rub(ta)}, B {rub(tb)}. Difference {rub(delta)} ({pct(change)}). "
-                    f"This is a fact of difference, not proven savings.")
+                    f"This is a fact of difference, not a savings claim.")
             flags.append(_flag(
                 "fact", "total_diff", f"Estimate total differs by {rub(abs(delta))}",
-                "A vs B", "TOTAL", "", calc, amount=abs(delta), confidence=97,
-                question=f"The declared totals differ by {rub(abs(delta))}. What exactly was recalculated?",
+                "A vs B", "TOTAL", "", calc, amount=abs(delta),
+                question=f"The declared totals differ by {rub(abs(delta))}. What was recalculated?",
                 message=(f"{_greeting()} The first total is {rub(ta)} and the second is {rub(tb)}. "
                          f"Please attach an explanation of the {rub(abs(delta))} recalculation."),
             ))
@@ -683,48 +680,6 @@ def _merge_duplicates(flags):
             seen[key] = f
         merged.append(f)
     return merged
-
-
-def _confidence(a, b, params, warnings, geo, missing_count):
-    score = 62
-    factors = []
-    if a.get("source") in ("llm", "vision"):
-        score += 14
-        factors.append("+14 - estimate A parsed by AI")
-    else:
-        score -= 6
-        factors.append("-6 - estimate A parsed by the local parser")
-    if b:
-        if b.get("source") in ("llm", "vision"):
-            score += 10
-            factors.append("+10 - estimate B parsed by AI")
-        else:
-            score -= 5
-            factors.append("-5 - estimate B parsed by the local parser")
-    else:
-        score += 2
-        factors.append("+2 - only one estimate, fewer sources of error")
-    if params.get("wall_area") or params.get("perimeter"):
-        score += 10
-        factors.append("+10 - exact wall dimensions supplied")
-    elif geo.get("available") and not geo.get("area_estimated"):
-        score += 5
-        factors.append("+5 - floor area known")
-    elif geo.get("available"):
-        score += 3
-        factors.append("+3 - dimensions recovered from the estimate")
-    else:
-        score -= 10
-        factors.append("-10 - object dimensions were not found; geometry checks are limited")
-    if warnings:
-        score -= 8
-        factors.append("-8 - there were loading/parsing notices")
-    if missing_count:
-        penalty = min(18, 6 + 3 * missing_count)
-        score -= penalty
-        factors.append(f"-{penalty} - {missing_count} incomplete line(s) in the source")
-    score = max(35, min(98, score))
-    return {"score": score, "factors": factors, "geometry": geo}
 
 
 def _parameters(params, sources, geo):
@@ -779,7 +734,7 @@ def analyze(a, params, b=None, warnings=None, param_sources=None):
         f["id"] = f"f{i}"
 
     missing_count = len(quality_flags)
-    proven = round(sum(f["amount"] for f in flags if f["category"] == "red"), 2)
+    calculation_errors = round(sum(f["amount"] for f in flags if f["category"] == "red"), 2)
     discussion = round(sum(f["amount"] for f in flags if f["category"] == "fact"), 2)
     counts = {
         "red": sum(1 for f in flags if f["category"] == "red"),
@@ -798,14 +753,13 @@ def analyze(a, params, b=None, warnings=None, param_sources=None):
 
     return {
         "summary": {
-            "proven_overpay": proven,
+            "calculation_errors": calculation_errors,
             "discussion_delta": discussion,
             "counts": counts,
             "hidden": hidden,
             "has_comparison": bool(b),
             "table_issues": missing_count,
         },
-        "confidence": _confidence(a, b, params, warnings, geo, missing_count),
         "parameters": _parameters(params, sources, geo),
         "flags": visible,
         "table_issues": table_issues,
@@ -818,24 +772,78 @@ def analyze(a, params, b=None, warnings=None, param_sources=None):
     }
 
 
+def _line_key(value):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def _public_item(it):
+    return {
+        "line": it.get("line"), "raw": it.get("raw"), "name": it.get("name"),
+        "display_name": _item_name(it),
+        "tag": it.get("tag"), "qty": it.get("qty"), "unit": it.get("unit"),
+        "unit_price": it.get("unit_price"), "amount": it.get("amount"),
+        "coefficient": it.get("coefficient"), "note": it.get("note", ""),
+    }
+
+
+def _table_rows(est):
+    """Every original row paired with its recognised values, with no truncation."""
+    items = list(est.get("items") or [])
+    by_line = {}
+    for it in items:
+        key = _line_key(it.get("line"))
+        if key is not None:
+            by_line.setdefault(key, it)
+
+    rows = []
+    for row in est.get("raw_rows") or []:
+        line = row.get("line")
+        item = by_line.get(_line_key(line))
+        rows.append({
+            "line": line,
+            "cells": [str(c) for c in (row.get("cells") or [])],
+            "kind": "work" if item else "context",
+            "parsed": _public_item(item) if item else None,
+        })
+
+    if not rows:
+        # A photo has no original cell grid; its recognised lines are the
+        # closest possible source representation and are shown in full.
+        for it in items:
+            raw = str(it.get("raw") or _item_name(it))
+            cells = [c.strip() for c in raw.split("|")] if "|" in raw else [raw]
+            rows.append({"line": it.get("line"), "cells": cells,
+                         "kind": "work", "parsed": _public_item(it)})
+
+    seen = {_line_key(r["line"]) for r in rows}
+    for it in items:
+        key = _line_key(it.get("line"))
+        if key in seen:
+            continue
+        raw = str(it.get("raw") or _item_name(it))
+        cells = [c.strip() for c in raw.split("|")] if "|" in raw else [raw]
+        rows.append({"line": it.get("line"), "cells": cells,
+                     "kind": "work", "parsed": _public_item(it)})
+        seen.add(key)
+    return rows
+
+
 def _public_est(est):
     if not est:
         return None
     return {
         "source": est.get("source"),
-        "parse_confidence": est.get("parse_confidence"),
         "declared_total": est.get("declared_total"),
         "object_info": est.get("object_info", {}),
         "layout_notes": est.get("layout_notes", []),
         "column_mapping": est.get("column_mapping", {}),
         "missing_columns": est.get("missing_columns", []),
+        "has_separator_columns": bool(est.get("has_separator_columns")),
         "model": est.get("model", ""),
-        "verified_against_cells": est.get("verified_against_cells", False),
-        "items": [{
-            "line": it.get("line"), "raw": it.get("raw"), "name": it.get("name"),
-            "display_name": _item_name(it),
-            "tag": it.get("tag"), "qty": it.get("qty"), "unit": it.get("unit"),
-            "unit_price": it.get("unit_price"), "amount": it.get("amount"),
-            "coefficient": it.get("coefficient"), "note": it.get("note", ""),
-        } for it in est.get("items", [])],
+        "raw_rows": est.get("raw_rows", []),
+        "rows": _table_rows(est),
+        "items": [_public_item(it) for it in est.get("items", [])],
     }

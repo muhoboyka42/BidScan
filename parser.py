@@ -110,8 +110,7 @@ def read_table(data, filename):
             cells = [str(c).strip().strip('"') for c in cells]
             while cells and cells[-1] == "":
                 cells.pop()
-            if any(cells):
-                rows.append({"line": i, "cells": cells})
+            rows.append({"line": i, "cells": cells})
         meta = {"format": "csv", "delimiter": delim}
     elif ext == ".xlsx":
         try:
@@ -121,8 +120,7 @@ def read_table(data, filename):
                 cells = ["" if c is None else str(c).strip() for c in row]
                 while cells and cells[-1] == "":
                     cells.pop()
-                if any(cells):
-                    rows.append({"line": i, "cells": cells})
+                rows.append({"line": i, "cells": cells})
             wb.close()
         except Exception as exc:
             raise NotAnEstimate(f"Could not read the XLSX file: {exc}")
@@ -259,35 +257,49 @@ def extract_object_info(rows, items=None):
 def _layout_notes(rows, header, mapping):
     notes = []
     if not header:
-        notes.append("No reliable header row was found; columns were inferred from row values.")
+        notes.append("No header row was found; column positions were read from the row values.")
         return notes
     idx = header[0]
-    used = sorted(mapping.values())
-    gaps = [ci for ci in range(min(used), max(used) + 1) if ci not in used]
-    if gaps:
-        notes.append(f"Ignored {len(gaps)} unnamed separator column(s) between header cells; "
-                     "values were mapped by header names, not by position.")
     if idx > 0:
         notes.append(f"Skipped {idx} introductory row(s) above the table header.")
     return notes
 
 
-def _fields_from_row(cells, mapping, header_width=0, compact_mapping=None,
-                     compact_width=0):
-    """Read fields by header index. A mapped empty cell stays empty (None).
+def _fits(q, p, a):
+    return a is not None and q is not None and p is not None and \
+        abs(a - q * p) <= max(1.0, abs(a) * 0.02)
 
-    When a header contains unnamed separator columns but the data rows do not,
-    the compact mapping (separator columns removed) is used instead. This is
-    the case that previously shifted every value one column to the right.
+
+def _mapping_variants(mapping, compact_mapping, separators):
+    """Candidate column maps for tables with blank separator columns.
+
+    A separator column may be present in the header but omitted in a data
+    row (or the other way round). Trying every kept/removed combination lets
+    the row be read without turning a layout feature into a finding.
     """
-    uncertain = False
-    active = mapping
-    if mapping and compact_mapping and header_width and \
-            len(cells) != header_width and len(cells) == compact_width:
-        active = compact_mapping
-    elif mapping and header_width and len(cells) != header_width:
-        uncertain = True
+    variants = []
+    seen = set()
 
+    def add(candidate):
+        key = tuple(sorted((role, ci) for role, ci in candidate.items()))
+        if key not in seen:
+            seen.add(key)
+            variants.append(dict(candidate))
+
+    add(mapping)
+    if compact_mapping:
+        add(compact_mapping)
+    if separators and len(separators) <= 12 and mapping:
+        for mask in range(1 << len(separators)):
+            dropped = [s for i, s in enumerate(separators) if mask & (1 << i)]
+            shifted = {}
+            for role, ci in mapping.items():
+                shifted[role] = ci - sum(1 for s in dropped if s < ci)
+            add(shifted)
+    return variants
+
+
+def _fields_for_mapping(cells, active):
     def mapped(role):
         ci = active.get(role)
         return cells[ci] if ci is not None and 0 <= ci < len(cells) else ""
@@ -304,8 +316,39 @@ def _fields_from_row(cells, mapping, header_width=0, compact_mapping=None,
                       if i not in numeric_idx and not _cell_role(c) and str(c).strip()]
         if candidates:
             name = max(candidates, key=len)
+    return {"qty": qty, "unit": unit, "unit_price": price, "amount": amount,
+            "name": name}
 
-    if not active:
+
+def _field_score(fields):
+    """Prefer the mapping that makes semantic sense, not just any numbers."""
+    score = 0
+    if fields["name"]:
+        score += 1 if to_num(fields["name"]) is None else -1
+    if fields["unit"]:
+        score += 1 if to_num(fields["unit"]) is None else -1
+    for key in ("qty", "unit_price", "amount"):
+        if fields[key] is not None:
+            score += 1
+    if fields["qty"] is not None and fields["unit_price"] is not None and \
+            fields["amount"] is not None:
+        score += 2
+        score += 5 if _fits(fields["qty"], fields["unit_price"], fields["amount"]) else -1
+    return score
+
+
+def _fields_from_row(cells, mapping, header_width=0, compact_mapping=None,
+                     compact_width=0, candidate_mappings=None):
+    """Read fields by semantic column role. Empty mapped cells stay empty.
+
+    Blank separator columns are a layout feature. Every plausible mapping is
+    scored, so a row does not become a finding only because a separator was
+    present in the header but omitted in the data (or vice versa).
+    """
+    if not mapping:
+        uncertain = False
+        fields = _fields_for_mapping(cells, {})
+
         # Rows without a header often start with a line number. Drop only a
         # numeric FIRST cell; a numeric later in the row is a real value.
         pairs = [(i, to_num(c)) for i, c in enumerate(cells) if to_num(c) is not None]
@@ -314,47 +357,42 @@ def _fields_from_row(cells, mapping, header_width=0, compact_mapping=None,
             pairs = pairs[1:]
         values = [v for _, v in pairs]
         if len(values) >= 3:
-            qty, price, amount = values[-3:]
-            uncertain = True
+            fields.update(qty=values[-3], unit_price=values[-2], amount=values[-1])
+            uncertain = not _fits(values[-3], values[-2], values[-1])
         elif len(values) == 2:
-            qty, price, amount = values[0], values[1], None
+            fields.update(qty=values[0], unit_price=values[1], amount=None)
             uncertain = True
+        if _fits(fields["qty"], fields["unit_price"], fields["amount"]):
+            uncertain = False
+        fields["uncertain"] = uncertain
+        return fields
 
-    def _fits(q, p, a):
-        return a is not None and q is not None and p is not None and \
-            abs(a - q * p) <= max(1.0, abs(a) * 0.02)
-
-    if _fits(qty, price, amount):
-        uncertain = False
-    elif uncertain:
-        # Try to repair a shifted row using the qty x price = amount signature.
-        pairs = [(i, to_num(c)) for i, c in enumerate(cells) if to_num(c) is not None]
-        if pairs and pairs[0][0] == 0 and pairs[0][1] == int(pairs[0][1]) \
-                and pairs[0][1] < 1000 and len(pairs) > 3:
-            pairs = pairs[1:]
-        values = [v for _, v in pairs]
-        if len(values) >= 3:
-            q, p, a = values[-3:]
-            if _fits(q, p, a):
-                qty, price, amount, uncertain = q, p, a, False
-        elif len(values) == 2:
-            qty, price, amount = values[0], values[1], None
-
-    return {"qty": qty, "unit": unit, "unit_price": price, "amount": amount,
-            "name": name, "uncertain": uncertain}
+    candidates = candidate_mappings or [mapping]
+    best, best_score = None, None
+    for active in candidates:
+        fields = _fields_for_mapping(cells, active)
+        score = _field_score(fields)
+        if best is None or score > best_score:
+            best, best_score = fields, score
+    best["uncertain"] = best_score < 2
+    return best
 
 
 def fallback_parse(rows, meta):
     """Deterministic parser: also the authority for numbers in AI parsing."""
     header = _find_header(rows)
     mapping = header[2] if header else {}
-    header_width = len(rows[header[0]]["cells"]) if header else 0
+    header_cells = rows[header[0]]["cells"] if header else []
+    header_width = len(header_cells) if header else 0
     compact_mapping, compact_width = {}, 0
+    separators = []
     if header:
-        active = [i for i, c in enumerate(rows[header[0]]["cells"]) if str(c).strip()]
+        active = [i for i, c in enumerate(header_cells) if str(c).strip()]
+        separators = [i for i, c in enumerate(header_cells) if not str(c).strip()]
         compact_width = len(active)
         positions = {original: pos for pos, original in enumerate(active)}
         compact_mapping = {role: positions[ci] for role, ci in mapping.items() if ci in positions}
+    candidates = _mapping_variants(mapping, compact_mapping, separators)
     items = []
     declared_total = None
     start = (header[0] + 1) if header else 0
@@ -370,7 +408,7 @@ def fallback_parse(rows, meta):
                 declared_total = max(numbers)
             continue
         fields = _fields_from_row(cells, mapping, header_width,
-                                  compact_mapping, compact_width)
+                                  compact_mapping, compact_width, candidates)
         if not fields["name"] and all(fields[k] is None for k in ("qty", "unit_price", "amount")):
             continue
         tag = guess_tag(fields["name"] or " ".join(cells))
@@ -402,7 +440,6 @@ def fallback_parse(rows, meta):
     return {
         "items": items,
         "declared_total": declared_total,
-        "parse_confidence": 0.76 if header else 0.55,
         "source": "fallback",
         "raw_rows": rows,
         "format": meta.get("format", ""),
@@ -412,6 +449,7 @@ def fallback_parse(rows, meta):
         "compact_mapping": compact_mapping,
         "compact_width": compact_width,
         "header_width": header_width,
+        "has_separator_columns": bool(separators),
         "missing_columns": missing_columns,
         "model": "",
     }
@@ -571,16 +609,18 @@ def _system_prompt():
         "by blank columns, and the two estimates may use completely different layouts. "
         "Do NOT put summary rows such as Total/Subtotal/Itogo into 'items'; return their value "
         "as 'declared_total'. Do NOT derive a missing price from quantity and amount - leave it null. "
+        "Blank columns between value columns are a normal layout feature: never describe them "
+        "as missing data, an error or a problem, and do not add a note about them. "
         "Use the original source row number for 'line'. Write 'name' as a short English work label; "
         "keep 'raw' as the original line text. Choose 'tag' only from this list: " + tags + ". "
         "Also extract object data if the source mentions floor area, ceiling height, number of "
         "rooms, bathrooms, perimeter or wall area. Use the English keys floor_area, "
         "ceiling_height, rooms, bathrooms, perimeter, wall_area; add a short 'evidence' string "
         "for each found value. Return ONLY one JSON object, without markdown, in this schema: "
-        '{"is_estimate": true, "declared_total": 123456, "parse_confidence": 0.9, '
+        '{"is_estimate": true, "declared_total": 123456, '
         '"object_info": {"floor_area": {"value": 50, "evidence": "..."}}, '
         '"column_mapping": {"name": 1, "qty": 3, "unit": 2, "price": 4, "amount": 5}, '
-        '"layout_notes": ["unnamed separator column ignored"], '
+        '"layout_notes": ["Header row at line 3 defines column meaning"], '
         '"items": [{"line": 1, "raw": "original row", "name": "Wall putty", '
         '"tag": "finishing.putty.walls", "qty": 48, "unit": "m2", "unit_price": 380, '
         '"amount": 18240, "coefficient": null, "note": ""}]}. '
@@ -671,7 +711,7 @@ def _reconcile_items(det, ai_items):
             label = candidate.get("name") or candidate.get("display_name") or ""
             name_score = _raw_similarity(label, ai["name"]) if ai["name"] else 0.0
             score = max(raw_score, name_score * 0.9)
-            # A matching source line number is only a hint, never proof: some
+            # A matching source line number is only a hint, not a deciding factor: some
             # models number items 1..N instead of using the source row number.
             if line == int(ai["line"]):
                 score += 0.02
@@ -713,6 +753,14 @@ def _looks_like_estimate(items, declared_total):
     return (len(items) >= 2 and numeric >= 2) or bool(items) and declared_total is not None
 
 
+_BLANK_COLUMN_NOTE = re.compile(r"blank|empty|unnamed|separator", re.IGNORECASE)
+
+
+def _keep_layout_note(note):
+    text = str(note or "").strip()
+    return bool(text) and not _BLANK_COLUMN_NOTE.search(text)
+
+
 def llm_parse(rows=None, image_data=None, vision=False, fallback=None):
     if vision:
         user = ("This is a photo/screenshot of an estimate. Read every row and return JSON using the schema. "
@@ -750,10 +798,10 @@ def llm_parse(rows=None, image_data=None, vision=False, fallback=None):
     else:
         object_info = ai_info
 
-    notes = [str(n) for n in (data.get("layout_notes") or []) if str(n).strip()][:5]
+    notes = [str(n) for n in (data.get("layout_notes") or []) if _keep_layout_note(n)][:5]
     if fallback:
         for note in fallback.get("layout_notes") or []:
-            if note not in notes:
+            if _keep_layout_note(note) and note not in notes:
                 notes.append(note)
     mapping = {str(k): int(v) for k, v in (data.get("column_mapping") or {}).items()
                if str(k) in ("name", "qty", "unit", "price", "amount") and isinstance(v, int)}
@@ -763,7 +811,6 @@ def llm_parse(rows=None, image_data=None, vision=False, fallback=None):
     return {
         "items": items,
         "declared_total": declared_total,
-        "parse_confidence": min(0.98, max(0.4, float(data.get("parse_confidence") or 0.9))),
         "source": "vision" if vision else "llm",
         "raw_rows": rows or [],
         "format": "image" if vision else (fallback or {}).get("format", "unknown"),
@@ -771,8 +818,8 @@ def llm_parse(rows=None, image_data=None, vision=False, fallback=None):
         "layout_notes": notes,
         "column_mapping": mapping,
         "missing_columns": (fallback or {}).get("missing_columns", []),
+        "has_separator_columns": bool((fallback or {}).get("has_separator_columns")),
         "model": model,
-        "verified_against_cells": bool(fallback and rows),
     }
 
 
