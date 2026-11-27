@@ -163,9 +163,12 @@ function render(report, entry = null) {
   $('report').hidden = false;
 
   const s = report.summary;
-  $('reportSubtitle').textContent = s.has_comparison
+  const stopped = Boolean(s.comparison_stopped || report.comparison?.status === 'not_comparable');
+  const stopReason = s.comparison_reason || report.comparison?.reason ||
+    'These estimates are incorrectly prepared or not suitable for comparison. Comparison was stopped.';
+  $('reportSubtitle').textContent = stopped ? stopReason : (s.has_comparison
     ? 'Both estimates were compared, even if their tables were built differently. Calculation errors and plain differences are shown separately, so nobody is accused without reason.'
-    : 'One estimate was checked. Upload a second one to see what changed.';
+    : 'One estimate was checked. Upload a second one to see what changed.');
 
   const quality = s.counts.data_quality
     ? `<div class="card yellow"><div class="value">${s.counts.data_quality}</div><div class="label">incomplete line(s) found in the source</div></div>` : '';
@@ -174,7 +177,9 @@ function render(report, entry = null) {
   const totalDelta = s.total_difference ?? (totalFlag ? totalFlag.amount : 0);
   $('summary').innerHTML = `
     <div class="card red"><div class="value">${money(s.calculation_errors ?? (legacyAmountKey ? s[legacyAmountKey] : 0))}</div><div class="label">calculation errors — ask for a correction</div></div>
-    <div class="card blue"><div class="value">${money(totalDelta)}</div><div class="label">difference between estimate totals — ask for the reason</div></div>
+    ${stopped
+      ? '<div class="card blue"><div class="value">—</div><div class="label">comparison stopped — estimates are not suitable</div></div>'
+      : `<div class="card blue"><div class="value">${money(totalDelta)}</div><div class="label">difference between estimate totals — ask for the reason</div></div>`}
     <div class="card"><div class="value">${s.counts.red + s.counts.fact + s.counts.yellow}</div><div class="label">found: ${s.counts.red} errors · ${s.counts.fact} differences · ${s.counts.yellow} questions</div></div>
     ${quality}
     ${s.hidden ? `<div class="card"><div class="value">+${s.hidden}</div><div class="label">more findings (only the most important are shown)</div></div>` : ''}`;
@@ -397,9 +402,10 @@ function selectFlag(id) {
     ${f.amount ? `<div class="conf-row">Amount: <b>${money(f.amount)}</b>${f.category === 'red' ? ' — you can ask for a correction' : ' — a question, not an error claim'}</div>` : ''}
     <h4>What to ask</h4>
     <div class="message">${esc(f.question)}</div>
-    <h4>Message you can copy</h4>
+    <h4>Message draft for the contractor</h4>
+    <div class="draft-note">This is only a draft for writing your message. Review it and adapt it before sending.</div>
     <div class="message" id="msgText">${esc(f.message)}</div>
-    <button class="copy" id="btnCopy">Copy message</button>
+    <button class="copy" id="btnCopy">Copy draft</button>
   </div>`;
   $('btnCopy').addEventListener('click', async () => {
     try {

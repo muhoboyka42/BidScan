@@ -172,6 +172,7 @@ td.raw { color: var(--muted); max-width: 260px; }
 .detail .raw-line { color: var(--muted); font-size: 11.5px; margin: 8px 0 12px; font-style: italic; }
 .detail h4 { margin: 14px 0 6px; font-size: 12px; color: var(--teal); }
 .detail .message { background: #14232d; border-left: 2px solid var(--teal); padding: 10px; font-size: 12.5px; border-radius: 0 8px 8px 0; }
+.detail .draft-note { background: #2b2314; border: 1px solid #6b5324; color: #f2d79c; border-radius: 8px; padding: 8px 10px; font-size: 11.5px; line-height: 1.5; margin-bottom: 8px; }
 .copy { margin-top: 10px; background: #243040; border: 1px solid var(--line); color: var(--text); border-radius: 8px; padding: 7px 11px; font-size: 12px; cursor: pointer; }
 .copy:hover { background: #2d3c50; }
 .detail .conf-row { font-size: 11px; color: var(--muted); margin-top: 8px; }

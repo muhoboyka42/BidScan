@@ -13,6 +13,8 @@ from ontology import (PACKAGES, POSSIBLE_OVERLAPS, TAGS, WORK_SYNONYMS,
                       package_for_text, work_tokens, tag_label, units_compatible)
 
 FLAG_LIMIT = 16
+_NOT_COMPARABLE = ("These estimates are incorrectly prepared or not suitable for comparison. "
+                   "Comparison was stopped.")
 _STOP_WORDS = {"work", "works", "the", "and", "for", "with", "under", "key", "turnkey",
                "под", "ключ", "работ", "работы", "работа", "монтаж", "установк", "выполн"}
 _STOP = {normalize_text(w) for w in _STOP_WORDS} | {
@@ -505,6 +507,33 @@ def _match_groups(a_groups, b_groups):
         [g for i, g in enumerate(b_groups) if i not in used_b]
 
 
+def _related_estimates(a, b):
+    """Only compare tables that share recognisable work meaning.
+
+    A safe stop prevents two unrelated estimates from producing a total
+    difference and a list of invented line changes. Matching uses the same
+    meaning-based grouping as the comparison itself, then requires one strong
+    link: a shared work tag, a package/components link, or very similar names.
+    """
+    a_groups, b_groups = _groups(a), _groups(b)
+    if not a_groups or not b_groups:
+        return False
+    b_for_match = _expand_packages(a_groups, b_groups)
+    a_for_match = _expand_packages(b_groups, a_groups)
+    matched, _, _ = _match_groups(a_for_match, b_for_match)
+    for ga, gb, score in matched:
+        if not units_compatible(ga["unit"], gb["unit"]):
+            continue
+        common = (set(ga["tags"]) & set(gb["tags"])) - {"other"}
+        if common:
+            return True
+        if (_package_tag(ga) or _package_tag(gb)) and score >= 0.66:
+            return True
+        if _similarity(ga, gb) >= 0.72:
+            return True
+    return False
+
+
 def _group_line(ga, gb):
     if len(ga["items"]) > 1 or len(gb["items"]) > 1:
         return ("Work matched by meaning across different table structures: "
@@ -714,10 +743,21 @@ def analyze(a, params, b=None, warnings=None, param_sources=None):
         flags += _coefficients(est, items, label)
         flags += _duplicates(est, items, label)
 
-    comparison = {}
+    comparison = {"status": "not_run"}
+    comparison_stopped = False
     if b:
-        comparison_flags, comparison = _compare(a, b)
-        flags += comparison_flags
+        if _related_estimates(a, b):
+            comparison_flags, comparison = _compare(a, b)
+            flags += comparison_flags
+            comparison["status"] = "compared"
+        else:
+            comparison_stopped = True
+            warnings.append(_NOT_COMPARABLE)
+            comparison = {
+                "status": "not_comparable",
+                "reason": _NOT_COMPARABLE,
+                "matched": [], "only_a": [], "only_b": [],
+            }
 
     flags = _merge_duplicates(flags)
     order = {"red": 0, "fact": 1, "yellow": 2}
@@ -762,6 +802,8 @@ def analyze(a, params, b=None, warnings=None, param_sources=None):
             "counts": counts,
             "hidden": hidden,
             "has_comparison": bool(b),
+            "comparison_stopped": comparison_stopped,
+            "comparison_reason": (_NOT_COMPARABLE if comparison_stopped else ""),
             "table_issues": missing_count,
         },
         "parameters": _parameters(params, sources, geo),

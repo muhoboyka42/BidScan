@@ -48,12 +48,15 @@ replaced with a working ARK key. To switch providers, only change
 2. **Python is the only source of figures.** `engine.py` checks line arithmetic,
    totals, geometry corridors, material rates, possible overlaps and missing
    fields. Every arithmetic finding carries the formula and the difference in
-   its explanation and in the message you can copy. An incomplete line never
+   its explanation and in the message draft you can copy and adapt. An incomplete line never
    becomes a total error.
 3. **Different table layouts can be compared.** Lines are grouped by work
    meaning and compatible unit, then matched greedily across estimates. A
    turnkey package can therefore be compared with a table split into separate
-   works. Blank or shifted columns do not shift the values.
+   works. Blank or shifted columns do not shift the values. If two estimates
+   share no recognisable work meaning, the comparison stops safely and the
+   report says that the estimates are incorrectly prepared or not suitable
+   for comparison.
 4. **Four states are shown separately:**
    - *Calculation errors* (red) — arithmetic, broken totals, geometric impossibility;
    - *Estimate differences* (blue) — price, quantity or grouped-total changes,

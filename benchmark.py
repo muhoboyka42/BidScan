@@ -36,6 +36,21 @@ def xlsx_formula_est():
     return est
 
 
+def unrelated_pair():
+    """Two valid tables with no shared work meaning."""
+    a = csv_est(
+        "No;Work item;Unit;Qty;Price;Amount\n"
+        "1;Wall putty;m2;48;380;18240\n"
+        "2;Wall painting;m2;48;320;15360\n"
+        "Total;;;;;33600\n", "unrelated_a.csv")
+    b = csv_est(
+        "No;Work item;Unit;Qty;Price;Amount\n"
+        "1;Roof shingles;pcs;10;5000;50000\n"
+        "2;Roof insulation;pcs;10;3000;30000\n"
+        "Total;;;;;80000\n", "unrelated_b.csv")
+    return a, b
+
+
 def base_estimate():
     items = [
         {"line": 1, "name": "Wall putty", "tag": "finishing.putty.walls",
@@ -151,6 +166,9 @@ def cases():
         "Итого;;;;;83000\n", "russian.csv")
     yield "translated_layout", standard, russian, []
 
+    unrelated_a, unrelated_b = unrelated_pair()
+    yield "unrelated_estimates", unrelated_a, unrelated_b, []
+
     missing_a = csv_est(
         "No;Work item;Unit;Qty;Price;Amount\n"
         "1;Wall putty;m2;48;380;18240\n"
@@ -239,6 +257,16 @@ def run():
     totals_ok = (totals_report["summary"]["total_difference"] == 5760.0 and
                  sum(f["amount"] for f in totals_report["flags"]
                      if f["category"] == "fact") > 5760.0)
+    unrelated_a, unrelated_b = unrelated_pair()
+    unrelated_report = analyze(unrelated_a, PARAMS, unrelated_b)
+    unrelated_codes = {f["code"] for f in unrelated_report["flags"]}
+    unrelated_ok = (
+        unrelated_report["summary"]["comparison_stopped"] and
+        unrelated_report["comparison"]["status"] == "not_comparable" and
+        not (unrelated_codes & {"total_diff", "price_diff", "qty_diff",
+                                "group_total_diff", "new_item", "missing_item"}) and
+        not totals_report["summary"]["comparison_stopped"]
+    )
 
     checks = [
         ("blank separator columns keep values aligned",
@@ -255,6 +283,7 @@ def run():
         ("Excel amount formulas are read without cached values",
          [i["amount"] for i in xlsx_formula_est()["items"]] == [18240.0, 15360.0]),
         ("top difference uses only the declared total difference", totals_ok),
+        ("unrelated estimates stop before comparison", unrelated_ok),
         ("currency and unit suffixes do not hide prices", to_num("380 RUB/m2") == 380.0),
         ("table deficiency is listed explicitly", issue_count == 1),
         ("object data recovered when form fields are empty",
