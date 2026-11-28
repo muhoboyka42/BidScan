@@ -1,4 +1,4 @@
-"""Estimate ingestion: tables (.csv/.txt/.xlsx) and photos via AI Vision.
+"""Estimate ingestion: tables (.csv/.xlsx) and photos via AI Vision.
 
 The AI is a translator, never a calculator. For tables every numeric value is
 reconciled against the original cells using the header mapping, so blank
@@ -20,7 +20,7 @@ import openpyxl
 from openai import (APIConnectionError, APIError, AuthenticationError, BadRequestError,
                     NotFoundError, OpenAI, RateLimitError)
 
-from config import AI_API_KEY, AI_BASE_URL, REQUEST_TIMEOUT, TEXT_MODELS, VISION_MODELS
+from config import AI_API_KEY, AI_BASE_URL, ALLOWED_IMAGE, ALLOWED_TABLE, REQUEST_TIMEOUT, TEXT_MODELS, VISION_MODELS
 from ontology import TAGS, canonical_unit, guess_tag, normalize_text
 
 _client_cache = None
@@ -52,6 +52,10 @@ class AIUnavailable(Exception):
 
 
 class NotAnEstimate(Exception):
+    pass
+
+
+class UnsupportedFileFormat(Exception):
     pass
 
 
@@ -207,7 +211,7 @@ def read_table(data, filename):
     """
     ext = Path(filename).suffix.lower()
     rows = []
-    if ext in (".csv", ".txt"):
+    if ext == ".csv":
         text = None
         for enc in ("utf-8-sig", "cp1251", "utf-8"):
             try:
@@ -255,7 +259,10 @@ def read_table(data, filename):
             raise NotAnEstimate(f"Could not read the XLSX file: {exc}")
         meta = {"format": "xlsx"}
     else:
-        raise NotAnEstimate(f"Unsupported file type: {ext}")
+        raise UnsupportedFileFormat(
+            f"Unsupported file format ({ext or 'no extension'}). "
+            "Supported formats: .xlsx, .csv, .png, .jpg, .jpeg, .webp."
+        )
     if not rows:
         raise NotAnEstimate("The table is empty, so it does not look like an estimate.")
     return rows, meta
@@ -1012,6 +1019,12 @@ def llm_parse(rows=None, image_data=None, vision=False, fallback=None):
 def parse_estimate(data, filename, use_ai=True):
     """Return (structured, warnings). Tables still work locally if AI fails."""
     ext = Path(filename).suffix.lower()
+    if ext not in ALLOWED_TABLE | ALLOWED_IMAGE:
+        shown = ext or "no extension"
+        raise UnsupportedFileFormat(
+            f"File format '{shown}' is not supported. "
+            "Supported formats: .xlsx, .csv, .png, .jpg, .jpeg, .webp."
+        )
     warnings = []
     if ext in (".png", ".jpg", ".jpeg", ".webp"):
         if not use_ai or not AI_API_KEY:

@@ -10,7 +10,7 @@ import io
 import openpyxl
 
 from engine import analyze
-from parser import extract_object_info, parse_estimate, to_num
+from parser import UnsupportedFileFormat, extract_object_info, parse_estimate, to_num
 
 PARAMS = {"floor_area": 50, "ceiling_height": 2.7, "rooms": 2,
           "bathrooms": 1, "perimeter": 28, "wall_area": None}
@@ -303,6 +303,26 @@ def run():
             for t in blue_titles) and
         all("->" in t and ("higher" in t or "lower" in t) for t in blue_titles)
     )
+    modest_a = csv_est(
+        "No;Work item;Unit;Qty;Price USD;Amount USD\n"
+        "1;Wall painting;l;10;$34;$340\n"
+        "2;Electrical work turnkey;set;10;$21;$210\n"
+        "3;LED recessed lights;pcs;8;$20;$160\n"
+        "Total;;;;;$710\n", "modest_a.csv")
+    modest_b = csv_est(
+        "No;Work item;Unit;Qty;Price USD;Amount USD\n"
+        "1;Wall painting;l;10;$37.5;$375\n"
+        "2;Electrical work turnkey;set;10;$23;$230\n"
+        "3;LED recessed lights;pcs;8;$22;$176\n"
+        "Total;;;;;$781\n", "modest_b.csv")
+    modest_report = analyze(modest_a, PARAMS, modest_b)
+    modest_fact = [f for f in modest_report["flags"] if f["category"] == "fact"]
+    modest_price_codes = [f for f in modest_fact if f["code"] == "price_diff"]
+    modest_price_ok = (
+        len(modest_price_codes) == 3 and
+        any(f["code"] == "total_diff" for f in modest_fact) and
+        modest_report["summary"]["total_difference"] == 71.0
+    )
     unrelated_a, unrelated_b = unrelated_pair()
     unrelated_report = analyze(unrelated_a, PARAMS, unrelated_b)
     unrelated_codes = {f["code"] for f in unrelated_report["flags"]}
@@ -314,6 +334,22 @@ def run():
                                 "group_total_diff", "new_item", "missing_item"}) and
         not totals_report["summary"]["comparison_stopped"]
     )
+    identical_clean = base_estimate()
+    identical_report = analyze(identical_clean, PARAMS, deepcopy(identical_clean))
+    identical_ok = (
+        identical_report["summary"]["files_identical"] and
+        identical_report["comparison"]["identical"] and
+        identical_report["summary"]["total_difference"] == 0.0 and
+        identical_report["summary"]["counts"]["fact"] == 0 and
+        not modest_report["summary"]["files_identical"]
+    )
+    rejected_formats = []
+    for bad_name in ("estimate.pdf", "notes.txt", "archive.docx"):
+        try:
+            parse_estimate(b"dummy content", bad_name, use_ai=False)
+        except UnsupportedFileFormat:
+            rejected_formats.append(bad_name)
+    reject_formats_ok = len(rejected_formats) == 3
 
     checks = [
         ("blank separator columns keep values aligned",
@@ -334,6 +370,9 @@ def run():
         ("dollar estimates are reported in USD", usd_ok),
         ("mixed currencies stop before comparison", mixed_ok),
         ("blue rows show both prices and the percentage change", blue_rows_ok),
+        ("moderate price increases appear in blue rows across currencies", modest_price_ok),
+        ("unsupported formats like PDF and TXT are rejected", reject_formats_ok),
+        ("identical files report zero discrepancies", identical_ok),
         ("currency and unit suffixes do not hide prices", to_num("380 RUB/m2") == 380.0),
         ("table deficiency is listed explicitly", issue_count == 1),
         ("object data recovered when form fields are empty",

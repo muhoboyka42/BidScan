@@ -81,6 +81,7 @@ body {
 }
 .zone:hover, .zone.drag { border-color: var(--teal); background: #1a2a32; }
 .zone.loaded { border-style: solid; border-color: #2f7c72; }
+.zone.invalid { border-style: solid; border-color: #b54557; background: #2d181e; }
 .zone-icon {
   width: 36px; height: 36px; border-radius: 9px; display: grid; place-items: center;
   background: #23384a; color: var(--blue); font-weight: 800;
@@ -90,6 +91,7 @@ body {
 .zone-text small { color: var(--muted); font-size: 11px; }
 .file-name { font-size: 10.5px; color: var(--muted); max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .zone.loaded .file-name { color: var(--green); }
+.zone.invalid .file-name { color: var(--red); }
 
 .actions { display: flex; gap: 9px; margin-top: 18px; }
 .btn { border: 0; border-radius: 10px; padding: 11px 15px; font-size: 13.5px; font-weight: 700; cursor: pointer; transition: .15s; }
@@ -99,8 +101,8 @@ body {
 .btn-ghost:hover { background: #2d3c50; }
 .btn:disabled { opacity: .55; cursor: wait; }
 .error-box {
-  margin-top: 12px; padding: 10px 12px; border-radius: 9px; font-size: 12.5px;
-  background: #341c22; border: 1px solid #7a3542; color: #ffc9cf;
+  margin-top: 12px; padding: 12px 14px; border-radius: 10px; font-size: 13px; line-height: 1.45;
+  background: linear-gradient(135deg, #3b1c24, #281419); border: 2px solid #b54557; color: #ffd4d9;
 }
 
 .empty { text-align: center; padding: 70px 20px; color: var(--muted); }
@@ -255,6 +257,13 @@ footer { color: #66758a; text-align: center; font-size: 11px; padding: 0 32px 28
 }
 .comparison-stop h3 { margin: 0 0 6px; font-size: 24px; line-height: 1.25; color: #ffd89b; }
 .comparison-stop p { margin: 0; font-size: 14px; line-height: 1.5; color: #f2d79c; }
+
+.comparison-ok {
+  margin: 16px 0 4px; padding: 18px 20px; border-radius: 12px;
+  border: 2px solid #2e8b66; background: linear-gradient(135deg, #123326, #0d221a);
+}
+.comparison-ok h3 { margin: 0 0 6px; font-size: 22px; line-height: 1.25; color: #8af3bd; }
+.comparison-ok p { margin: 0; font-size: 14px; line-height: 1.5; color: #c7f6de; }
 
 .context-panel { margin-top: 22px; border-top: 1px solid var(--line); padding-top: 16px; }
 .context-details {

@@ -44,5 +44,5 @@ SAMPLES_DIR = BASE_DIR / "samples"
 HISTORY_DB = BASE_DIR / "history.db"
 MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "10"))
 
-ALLOWED_TABLE = {".csv", ".txt", ".xlsx"}
+ALLOWED_TABLE = {".csv", ".xlsx"}
 ALLOWED_IMAGE = {".png", ".jpg", ".jpeg", ".webp"}

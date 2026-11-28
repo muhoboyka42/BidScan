@@ -42,8 +42,14 @@ def rub(x, currency="RUB"):
     if x is None:
         return "—"
     code = currency if currency in _CURRENCIES else "RUB"
-    sign = "-" if x < 0 else ""
-    return sign + f"{abs(round(float(x))):,}".replace(",", " ") + f" {code}"
+    val = float(x)
+    sign = "-" if val < 0 else ""
+    aval = abs(val)
+    if abs(aval - round(aval)) < 0.01:
+        formatted = f"{round(aval):,}".replace(",", " ")
+    else:
+        formatted = f"{aval:,.2f}".replace(",", " ")
+    return f"{sign}{formatted} {code}"
 
 
 def pct(x):
@@ -487,7 +493,13 @@ def _expand_packages(groups, other_groups):
         package = _package_tag(group)
         if not package:
             continue
-        target_tags = set(PACKAGES.get(package, [])) | {package}
+        sub_tags = set(PACKAGES.get(package, []))
+        # If both estimates already contain the package line and component lines,
+        # keep them separate so each line's price/quantity difference is visible.
+        if any(set(g["tags"]) & sub_tags for g in groups) and \
+                any(package in g["tags"] or _package_tag(g) == package for g in remaining):
+            continue
+        target_tags = sub_tags | {package}
         pseudo = {"label": tag_label(package), "names": [tag_label(package)],
                   "tags": [package]}
         components = [g for g in remaining
@@ -608,8 +620,8 @@ def _compare(a, b):
             pa, pb = ga["price"], gb["price"]
             if pa and pb and pa > 0:
                 change = (pb - pa) / pa * 100
-                if abs(change) >= 25:
-                    qa = ga["qty"] or 0
+                if abs(pb - pa) >= 0.01 and abs(change) >= 0.1:
+                    qa = ga["qty"] if ga["qty"] is not None else (gb["qty"] or 0)
                     delta = (pb - pa) * qa
                     calc = (f"{intro} Unit price: A {num(pa)} {cur}/{unit}, B {num(pb)} {cur}/{unit} "
                             f"({pct(change)}, {rub(pb - pa, cur)} per unit) x {num(qa)} {unit} = {rub(delta, cur)}. "
@@ -652,9 +664,11 @@ def _compare(a, b):
                     qty_flag = True
 
         ta, tb = ga["amount"], gb["amount"]
-        if ta and tb and abs(tb - ta) >= max(1000, 0.12 * max(ta, tb)):
+        if ta and tb:
             regrouped = package_match or len(ga["items"]) != len(gb["items"])
-            if regrouped or not (price_flag or qty_flag):
+            min_ratio = 0.05 if regrouped else 0.01
+            if abs(tb - ta) >= 0.01 and abs(tb - ta) >= min_ratio * max(ta, tb) and \
+                    (regrouped or not (price_flag or qty_flag)):
                 delta = tb - ta
                 calc = (f"{intro} Line total: A {rub(ta, cur)}, B {rub(tb, cur)} - {rub(delta, cur)} "
                         f"({pct(delta / ta * 100)}). The layout of the two estimates differs, so the "
@@ -701,7 +715,7 @@ def _compare(a, b):
     ta, tb = a.get("declared_total"), b.get("declared_total")
     if ta and tb:
         delta = float(tb) - float(ta)
-        if abs(delta) >= 1000:
+        if abs(delta) >= 0.01:
             change = delta / float(ta) * 100
             calc = (f"Declared totals: A {rub(ta, cur)}, B {rub(tb, cur)}. "
                     f"Difference {rub(delta, cur)} ({pct(change)}). "
@@ -747,7 +761,37 @@ def _parameters(params, sources, geo):
     return result
 
 
-def analyze(a, params, b=None, warnings=None, param_sources=None):
+def _norm_cmp_item(it):
+    return (
+        normalize_text(it.get("display_name") or it.get("name") or ""),
+        it.get("tag") or "other",
+        canonical_unit(it.get("unit")),
+        round(float(it["qty"]), 4) if it.get("qty") is not None else None,
+        round(float(it["unit_price"]), 4) if it.get("unit_price") is not None else None,
+        round(float(it["amount"]), 4) if it.get("amount") is not None else None,
+        round(float(it["coefficient"]), 4) if it.get("coefficient") is not None else None,
+    )
+
+
+def _estimates_identical(a, b):
+    """True when two parsed estimates have identical currency, total, and items."""
+    if not a or not b:
+        return False
+    if _currency(a) != _currency(b):
+        return False
+    ta, tb = a.get("declared_total"), b.get("declared_total")
+    if (ta is None) != (tb is None):
+        return False
+    if ta is not None and abs(float(ta) - float(tb)) >= 0.01:
+        return False
+    items_a, items_b = a.get("items") or [], b.get("items") or []
+    if not items_a or len(items_a) != len(items_b):
+        return False
+    return all(_norm_cmp_item(ia) == _norm_cmp_item(ib)
+               for ia, ib in zip(items_a, items_b))
+
+
+def analyze(a, params, b=None, warnings=None, param_sources=None, identical_files=False):
     """Main entry point. Returns the complete report."""
     warnings = list(warnings or [])
     sources = param_sources or {}
@@ -806,7 +850,10 @@ def analyze(a, params, b=None, warnings=None, param_sources=None):
     # Table deficiencies are never truncated: the user asked to see every one.
     quality_flags = [f for f in flags if f["code"].startswith("missing_")]
     other_flags = [f for f in flags if not f["code"].startswith("missing_")]
-    other_visible = other_flags[:FLAG_LIMIT]
+    other_visible = []
+    for cat in ("red", "fact", "yellow"):
+        cat_flags = [f for f in other_flags if f["category"] == cat]
+        other_visible.extend(cat_flags[:FLAG_LIMIT])
     hidden = len(other_flags) - len(other_visible)
     visible = quality_flags + other_visible
     for i, f in enumerate(visible, 1):
@@ -825,6 +872,13 @@ def analyze(a, params, b=None, warnings=None, param_sources=None):
         "yellow": sum(1 for f in flags if f["category"] == "yellow"),
         "data_quality": missing_count,
     }
+    files_identical = bool(
+        b and not comparison_stopped and counts["fact"] == 0 and
+        not comparison.get("only_a") and not comparison.get("only_b") and
+        (identical_files or _estimates_identical(a, b))
+    )
+    if b and not comparison_stopped:
+        comparison["identical"] = files_identical
     table_issues = [{
         "estimate": f["estimate"],
         "line": f["line"],
@@ -845,6 +899,7 @@ def analyze(a, params, b=None, warnings=None, param_sources=None):
             "counts": counts,
             "hidden": hidden,
             "has_comparison": bool(b),
+            "files_identical": files_identical,
             "comparison_stopped": comparison_stopped,
             "comparison_reason": stop_reason,
             "comparison_reason_code": comparison.get("reason_code", ""),

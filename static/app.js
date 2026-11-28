@@ -1,5 +1,9 @@
 const $ = (id) => document.getElementById(id);
-const state = { report: null, entry: null, activeFlag: null, activeEst: 'A', loading: false, entries: [] };
+const ALLOWED_EXTENSIONS = ['.csv', '.xlsx', '.png', '.jpg', '.jpeg', '.webp'];
+const state = {
+  report: null, entry: null, activeFlag: null, activeEst: 'A',
+  loading: false, entries: [], rejectedFiles: { A: null, B: null },
+};
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => (
@@ -10,7 +14,12 @@ function esc(s) {
 function money(n, currency = 'RUB') {
   if (n === null || n === undefined) return '—';
   const cur = ['RUB', 'USD', 'EUR'].includes(currency) ? currency : 'RUB';
-  return Math.round(n).toLocaleString('en-US') + ' ' + cur;
+  const val = Number(n);
+  if (Number.isNaN(val)) return '—';
+  const formatted = Math.abs(val - Math.round(val)) < 0.01
+    ? Math.round(val).toLocaleString('en-US')
+    : val.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return formatted + ' ' + cur;
 }
 
 function newUserId() {
@@ -55,15 +64,43 @@ function analysisForm() {
 }
 
 /* ---------- file upload ---------- */
+function fileExt(filename) {
+  const name = String(filename || '');
+  const dot = name.lastIndexOf('.');
+  return dot >= 0 ? name.slice(dot).toLowerCase() : '';
+}
+
+function unsupportedFormatMessage(filename) {
+  const ext = fileExt(filename) || 'without extension';
+  return `Unsupported file format (${ext}) for "${filename}". Supported formats: .xlsx, .csv, .png, .jpg, .jpeg, .webp.`;
+}
+
 function bindZone(key) {
   const input = $('file' + key);
   const zone = $('zone' + key);
   const nameEl = $('name' + key);
   input.addEventListener('change', () => {
-    if (input.files[0]) {
-      nameEl.textContent = input.files[0].name;
-      nameEl.title = input.files[0].name;
-      zone.classList.add('loaded');
+    const file = input.files[0];
+    if (!file) return;
+    const ext = fileExt(file.name);
+    if (!ALLOWED_EXTENSIONS.includes(ext)) {
+      const msg = unsupportedFormatMessage(file.name);
+      state.rejectedFiles[key] = msg;
+      input.value = '';
+      zone.classList.remove('loaded');
+      zone.classList.add('invalid');
+      nameEl.textContent = 'unsupported format';
+      nameEl.title = file.name;
+      showError(msg);
+      return;
+    }
+    state.rejectedFiles[key] = null;
+    zone.classList.remove('invalid');
+    zone.classList.add('loaded');
+    nameEl.textContent = file.name;
+    nameEl.title = file.name;
+    if (!state.rejectedFiles.A && !state.rejectedFiles.B) {
+      $('errorBox').hidden = true;
     }
   });
   zone.addEventListener('dragover', e => { e.preventDefault(); zone.classList.add('drag'); });
@@ -99,7 +136,7 @@ function setLoading(on) {
   state.loading = on;
   ['btnAnalyze', 'btnDemo', 'btnHistory'].forEach(id => { $(id).disabled = on; });
   $('btnAnalyze').textContent = on ? 'Checking…' : 'Check estimate →';
-  if (!on) $('errorBox').hidden = true;
+  if (on) $('errorBox').hidden = true;
 }
 
 function showError(msg) {
@@ -125,6 +162,8 @@ async function getJSON(url) {
 
 /* ---------- run a check ---------- */
 $('btnAnalyze').addEventListener('click', async () => {
+  const rejected = state.rejectedFiles.A || state.rejectedFiles.B;
+  if (rejected) { showError(rejected); return; }
   const fa = $('fileA').files[0];
   const fb = $('fileB').files[0];
   if (!fa && !fb) { showError('Upload at least one estimate.'); return; }
@@ -141,6 +180,9 @@ $('btnAnalyze').addEventListener('click', async () => {
 
 $('btnDemo').addEventListener('click', async () => {
   // Dimensions stay empty on purpose: the demo estimates contain them.
+  state.rejectedFiles = { A: null, B: null };
+  $('zoneA').classList.remove('invalid');
+  $('zoneB').classList.remove('invalid');
   const form = analysisForm();
   setLoading(true);
   try {
@@ -188,6 +230,23 @@ function render(report, entry = null) {
       : `No common work was found, so no price comparison was made. ${stopReason}`;
     stopBox.innerHTML = `<h3>${esc(heading)}</h3><p>${esc(detail)}</p>`;
     stopBox.hidden = false;
+  }
+
+  const identical = Boolean(!stopped && (s.files_identical || report.comparison?.identical));
+  const okBox = $('identicalBanner');
+  if (!identical) {
+    okBox.hidden = true;
+    okBox.innerHTML = '';
+  } else {
+    const hasErrors = (s.counts?.red || 0) > 0;
+    const heading = hasErrors
+      ? 'Both files are identical — no discrepancies between them.'
+      : 'Both files passed the check — no discrepancies found.';
+    const detail = hasErrors
+      ? 'Both estimates match in every work item, quantity, unit price, and total (0 differences). Note: calculation errors were found inside the estimate itself — see details below.'
+      : 'Both estimates are completely identical: all work items, quantities, unit prices, and totals match with zero discrepancies.';
+    okBox.innerHTML = `<h3>${esc(heading)}</h3><p>${esc(detail)}</p>`;
+    okBox.hidden = false;
   }
 
   const quality = s.counts.data_quality

@@ -3,6 +3,7 @@ import hashlib
 import io
 import re
 import uuid
+from copy import deepcopy
 from pathlib import Path
 from statistics import median
 
@@ -10,9 +11,9 @@ from flask import Flask, jsonify, render_template, request, send_file
 from werkzeug.exceptions import RequestEntityTooLarge
 
 import history
-from config import MAX_UPLOAD_MB, SAMPLES_DIR
+from config import ALLOWED_IMAGE, ALLOWED_TABLE, MAX_UPLOAD_MB, SAMPLES_DIR
 from engine import analyze
-from parser import AIUnavailable, NotAnEstimate, check_ai_status, parse_estimate
+from parser import AIUnavailable, NotAnEstimate, UnsupportedFileFormat, check_ai_status, parse_estimate
 from ontology import canonical_unit
 
 app = Flask(__name__)
@@ -131,16 +132,38 @@ def _resolve_params(form_params, parsed, warnings):
 
 def _run(files, form_params, user_id, use_ai=True):
     parsed, warnings, stored_files = {}, [], {}
+    raw_uploads = {}
     for label in ("A", "B"):
         storage = files.get(label)
         if not storage or not storage.filename:
             continue
+        ext = Path(storage.filename).suffix.lower()
+        if ext not in ALLOWED_TABLE | ALLOWED_IMAGE:
+            shown = ext or "no extension"
+            raise UnsupportedFileFormat(
+                f"File format '{shown}' is not supported. "
+                "Supported formats: .xlsx, .csv, .png, .jpg, .jpeg, .webp."
+            )
         data = storage.read()
         if not data:
             raise NotAnEstimate(f"Estimate {label} is empty.")
-        est, warns = parse_estimate(data, storage.filename, use_ai=use_ai)
+        raw_uploads[label] = (storage.filename, data)
+
+    identical_bytes = (
+        "A" in raw_uploads and "B" in raw_uploads and
+        raw_uploads["A"][1] == raw_uploads["B"][1]
+    )
+    for label in ("A", "B"):
+        if label not in raw_uploads:
+            continue
+        filename, data = raw_uploads[label]
+        if label == "B" and identical_bytes:
+            est = deepcopy(parsed["A"])
+            warns = [w[3:] for w in warnings if w.startswith("A: ")]
+        else:
+            est, warns = parse_estimate(data, filename, use_ai=use_ai)
         parsed[label] = est
-        stored_files[label] = {"filename": storage.filename, "size": len(data), "bytes": data}
+        stored_files[label] = {"filename": filename, "size": len(data), "bytes": data}
         warnings += [f"{label}: {w}" for w in warns]
     if "A" not in parsed and "B" in parsed:
         parsed["A"], parsed["B"] = parsed["B"], None
@@ -151,7 +174,7 @@ def _run(files, form_params, user_id, use_ai=True):
 
     params, sources = _resolve_params(form_params, parsed, warnings)
     report = analyze(parsed.get("A"), params, parsed.get("B"), warnings,
-                     param_sources=sources)
+                     param_sources=sources, identical_files=identical_bytes)
     report["ai"] = check_ai_status()
 
     file_meta = {k: {kk: vv for kk, vv in v.items() if kk != "bytes"}
@@ -209,6 +232,8 @@ def demo():
         return jsonify(_run(files, params, user_id))
     except ValueError as exc:
         return jsonify(error=str(exc)), 400
+    except UnsupportedFileFormat as exc:
+        return jsonify(error=str(exc)), 400
     except (NotAnEstimate, AIUnavailable) as exc:
         return jsonify(error=str(exc)), 400
 
@@ -224,6 +249,8 @@ def analyze_route():
         }
         return jsonify(_run(files, params, user_id))
     except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+    except UnsupportedFileFormat as exc:
         return jsonify(error=str(exc)), 400
     except NotAnEstimate as exc:
         return jsonify(error=f"This does not look like an estimate: {exc}. "
