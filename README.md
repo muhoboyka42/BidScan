@@ -82,7 +82,7 @@ The demo intentionally leaves the room-dimensions form empty. BidScan recovers f
 
 ```bash
 # 1. Clone
-git clone https://github.com/<your-org>/bidscan
+git clone https://github.com/muhoboyka42/BidScan && cd BidScan
 cd bidscan
 
 # 2. Create a virtual environment and install dependencies
